@@ -103,6 +103,13 @@ class MFault {
   final String cancelNote;
   final bool noStop; // duruşsuz arıza: makine çalışmaya devam ediyor
   final bool tesis; // tesis ekipmanı arızası (üretim dışı)
+  // Gıda güvenliği onayı (Kalite): '' bekliyor · bilgi (bilgi istendi) · uygun · uygunsuz. Arıza raporlarına girmez.
+  final String qcStatus;
+  final String qcNote;
+  final String qcBy;
+  final DateTime? qcAt;
+  final List<String> qcAskOpen; // cevabı beklenen kişiler (uid)
+  final List<String> qcAskAll; // bilgi istenen tüm kişiler (uid)
 
   MFault({
     required this.id,
@@ -143,6 +150,12 @@ class MFault {
     this.cancelNote = '',
     this.noStop = false,
     this.tesis = false,
+    this.qcStatus = '',
+    this.qcNote = '',
+    this.qcBy = '',
+    this.qcAt,
+    this.qcAskOpen = const <String>[],
+    this.qcAskAll = const <String>[],
   });
 
   factory MFault.fromDoc(DocumentSnapshot<Map<String, dynamic>> d) {
@@ -195,8 +208,17 @@ class MFault {
       cancelNote: s('cancelNote'),
       noStop: m['noStop'] == true,
       tesis: m['tesis'] == true || (gMachineById[s('machineId')]?.tesis ?? false),
+      qcStatus: s('qcStatus'),
+      qcNote: s('qcNote'),
+      qcBy: s('qcBy'),
+      qcAt: tsToDate(m['qcAt']),
+      qcAskOpen: m['qcAskOpen'] is List ? (m['qcAskOpen'] as List).map((e) => e.toString()).toList() : const <String>[],
+      qcAskAll: m['qcAskAll'] is List ? (m['qcAskAll'] as List).map((e) => e.toString()).toList() : const <String>[],
     );
   }
+
+  bool get qcDone => qcStatus == 'uygun' || qcStatus == 'uygunsuz';
+  bool get qcPending => status == 'kapandi' && !qcDone;
 
   MGroup get grp => mGroupOf(group);
   bool get open => status != 'kapandi' && status != 'iptal';
@@ -1026,7 +1048,30 @@ class MFaultDetailPage extends StatelessWidget {
           final canComment = work || (me != null && (me.uid == f.reportedByUid || canMachineEnter(me, f.grp)));
           final canEdit = canFixRecords(me); // arıza kaydını düzeltme yalnız admin
           final canHelp = f.open && !pendingMgr && f.assigneeUid.isNotEmpty && (manage || mine);
+          final qcAsked = me != null && f.qcAskOpen.contains(me.uid);
+          final qcShow = f.status == 'kapandi' && (qcAsked || canQc(me) || f.qcAskAll.contains(me?.uid ?? '-'));
           return ListView(padding: const EdgeInsets.all(16), children: [
+            // Gıda güvenliği (Kalite): bilgi istendiyse cevap düğmesi; Kalite için onay sayfası
+            if (qcShow)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: InkWell(
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => QcFaultPage(faultId: f.id))),
+                  child: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                        color: qcAsked ? const Color(0xFFFFF3BF) : Colors.white, borderRadius: BorderRadius.circular(10), border: Border.all(color: qcColor(f))),
+                    child: Row(children: [
+                      Icon(qcAsked ? Icons.reply : Icons.health_and_safety_outlined, color: qcColor(f)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                          child: Text(qcAsked ? 'Kalite sizden bilgi / görsel istiyor · cevap vermek için dokunun' : 'Gıda güvenliği: ${qcLabel(f)}',
+                              style: TextStyle(color: qcColor(f), fontWeight: FontWeight.w800))),
+                      const Icon(Icons.chevron_right),
+                    ]),
+                  ),
+                ),
+              ),
             Row(children: [
               Expanded(child: Text('${f.machineName}${f.line.isEmpty ? '' : ' · ${f.line}'}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700))),
               Container(

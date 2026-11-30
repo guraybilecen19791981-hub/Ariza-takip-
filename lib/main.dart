@@ -26,6 +26,7 @@ part 'notes.dart';
 part 'trash.dart';
 part 'fperf.dart';
 part 'approvals.dart';
+part 'qc.dart';
 
 // ---------------------------------------------------------------------------
 // Ayarlar
@@ -570,7 +571,7 @@ class Notifier {
     await notif.initialize(settings, onDidReceiveNotificationResponse: (NotificationResponse r) {
       final id = r.payload;
       if (id != null && id.isNotEmpty) {
-        if (!id.startsWith('pack:') && !id.startsWith('mjob:')) cancel(id);
+        if (!id.startsWith('pack:') && !id.startsWith('mjob:') && !id.startsWith('qc:')) cancel(id);
         openPayload(id);
       }
     });
@@ -690,6 +691,19 @@ class Notifier {
     await notif.show(id.hashCode & 0x3fffffff, title, body, const NotificationDetails(android: details), payload: 'mfault:$id');
   }
 
+  // Gıda güvenliği onayı (Kalite) ve Kalite'nin bilgi / görsel istekleri
+  static Future<void> qcInfo(String faultId, String title, String body) async {
+    const details = AndroidNotificationDetails(
+      'makine_ariza_v1',
+      'Makine arızaları',
+      channelDescription: 'Size atanan arızalar ve onayınızı bekleyen arızalar',
+      importance: Importance.max,
+      priority: Priority.max,
+      enableVibration: true,
+    );
+    await notif.show(DateTime.now().millisecondsSinceEpoch & 0x3fffffff, title, body, const NotificationDetails(android: details), payload: 'qc:$faultId');
+  }
+
   static Future<void> cancel(String faultId) async {
     try {
       await notif.cancel(idFor(faultId));
@@ -715,6 +729,11 @@ void openPayload(String payload) {
     final g = mGroupOf(rest.contains('|') ? rest.split('|').first : 'sargi');
     navKey.currentState?.push(MaterialPageRoute(
         builder: (_) => Scaffold(appBar: AppBar(title: Text(g.title)), body: MachineLive(group: g))));
+    return;
+  }
+  if (payload.startsWith('qc:')) {
+    final id = payload.substring(3);
+    navKey.currentState?.push(MaterialPageRoute(builder: (_) => QcFaultPage(faultId: id)));
     return;
   }
   if (payload.startsWith('mjob:')) {
@@ -766,6 +785,9 @@ class Watchers {
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _fApproveSub;
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _fHelperSub;
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _fMgrSub;
+  static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _qcCloseSub;
+  static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _qcReplySub;
+  static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _qcAskSub;
   static String _key = '';
   static final Set<String> _seen = <String>{};
 
@@ -929,6 +951,42 @@ class Watchers {
       }, onError: (_) {});
     }
 
+    // Gıda güvenliği (Kalite): arıza kapandı → onay bekleniyor; istenen bilgiye cevap geldi
+    if (canQc(u)) {
+      final since = Timestamp.fromDate(DateTime.now().subtract(const Duration(seconds: 10)));
+      _qcCloseSub = MFaultOps.col.where('approvedAt', isGreaterThan: since).snapshots().listen((s) {
+        for (final c in s.docChanges) {
+          if (c.type != DocumentChangeType.added) continue;
+          final f = MFault.fromDoc(c.doc);
+          if (f.status != 'kapandi' || f.qcDone || !_seen.add('qc:${f.id}')) continue;
+          Notifier.qcInfo(f.id, 'Arıza kapandı, gıda güvenliği onayı bekleniyor: ${f.machineName}', '${f.desc} · ${f.doneNote}');
+        }
+      }, onError: (_) {});
+      _qcReplySub = MFaultOps.col.where('qcReplyAt', isGreaterThan: since).snapshots().listen((s) {
+        for (final c in s.docChanges) {
+          if (c.type == DocumentChangeType.removed) continue;
+          final m = c.doc.data() ?? <String, dynamic>{};
+          final at = tsToDate(m['qcReplyAt']);
+          if (at == null || !_seen.add('qcr:${c.doc.id}:${at.millisecondsSinceEpoch}')) continue;
+          Notifier.qcInfo(c.doc.id, 'Gıda güvenliği sorusuna cevap geldi: ${m['machineName'] ?? ''}', '${m['qcReplyBy'] ?? ''}');
+        }
+      }, onError: (_) {});
+    }
+    // Teknik hizmet / operatör: Kalite sizden bilgi / görsel istiyor
+    {
+      var first = true;
+      _qcAskSub = MFaultOps.col.where('qcAskOpen', arrayContains: u.uid).snapshots().listen((s) {
+        if (!first) {
+          for (final c in s.docChanges) {
+            if (c.type != DocumentChangeType.added) continue;
+            final m = c.doc.data() ?? <String, dynamic>{};
+            Notifier.qcInfo(c.doc.id, 'Kalite sizden bilgi / görsel istiyor: ${m['machineName'] ?? ''}', '${m['qcAskNote'] ?? ''} · ${m['qcAskBy'] ?? ''}');
+          }
+        }
+        first = false;
+      }, onError: (_) {});
+    }
+
     if (kIsWeb) return; // web sürümünde arka plan servisi yok
     try {
       final machineUser = u.can('hat', 'gir') || u.can('uretim', 'gir') || u.can('tesis', 'gir') || u.can('teknik', 'gir');
@@ -949,6 +1007,12 @@ class Watchers {
     await _fApproveSub?.cancel();
     await _fHelperSub?.cancel();
     await _fMgrSub?.cancel();
+    await _qcCloseSub?.cancel();
+    await _qcReplySub?.cancel();
+    await _qcAskSub?.cancel();
+    _qcCloseSub = null;
+    _qcReplySub = null;
+    _qcAskSub = null;
     _fHelperSub = null;
     _fMgrSub = null;
     _fAssignSub = null;

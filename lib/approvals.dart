@@ -25,6 +25,7 @@ class _ApprovalsHomeState extends State<ApprovalsHome> {
   @override
   Widget build(BuildContext context) {
     final me = widget.me;
+    final qcTab = canQc(me) || me.can('onay', 'gor');
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: _packs,
       builder: (context, ps) => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
@@ -34,42 +35,45 @@ class _ApprovalsHomeState extends State<ApprovalsHome> {
           final jobs = js.data?.docs ?? const <QueryDocumentSnapshot<Map<String, dynamic>>>[];
           final total = _n(ps.data) + _n(js.data);
           final loading = !ps.hasData || !js.hasData;
-          return Scaffold(
+          final Widget body = ps.hasError || js.hasError
+              ? Center(child: Text('Hata: ${ps.error ?? js.error}'))
+              : loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 24), children: [
+                      if (me.can('onay', 'gir') && !me.can('onay', 'yonet') && !me.isAdmin)
+                        SegmentedButton<bool>(
+                          segments: const [ButtonSegment(value: true, label: Text('Bana gelenler')), ButtonSegment(value: false, label: Text('Tümü'))],
+                          selected: {_mine},
+                          onSelectionChanged: (v) => setState(() => _mine = v.first),
+                        ),
+                      if (!me.can('onay', 'gir'))
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 4),
+                          child: Text('Görme yetkiniz var; onay vermek için admin "Görsel onaylar" yetkinizi Girer ya da Yönetir yapmalı.',
+                              style: TextStyle(color: kMuted, fontSize: 12)),
+                        ),
+                      const SizedBox(height: 8),
+                      if (total == 0)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 60),
+                          child: Center(child: Text('Onay bekleyen görsel yok.', style: TextStyle(color: kMuted, fontSize: 16))),
+                        ),
+                      for (final d in packs) _ApprovalGroup(key: ValueKey('p-${d.id}'), kind: 'pack', doc: d, mine: _mine),
+                      for (final d in jobs) _ApprovalGroup(key: ValueKey('j-${d.id}'), kind: 'job', doc: d, mine: _mine),
+                    ]);
+          final scaffold = Scaffold(
             appBar: AppBar(
               title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('Görsel onaylar${loading ? '' : ' ($total)'}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
                 Text('${me.name} · ${me.roleLabel}', style: const TextStyle(fontSize: 12, color: Color(0xFFADB5BD))),
               ]),
               actions: [...commonActions(me)],
+              bottom: qcTab ? const TabBar(tabs: [Tab(text: 'Görseller'), Tab(text: 'Arıza gıda onayı')]) : null,
             ),
             bottomNavigationBar: widget.nav,
-            body: ps.hasError || js.hasError
-                ? Center(child: Text('Hata: ${ps.error ?? js.error}'))
-                : loading
-                    ? const Center(child: CircularProgressIndicator())
-                    : ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 24), children: [
-                        if (me.can('onay', 'gir') && !me.can('onay', 'yonet') && !me.isAdmin)
-                          SegmentedButton<bool>(
-                            segments: const [ButtonSegment(value: true, label: Text('Bana gelenler')), ButtonSegment(value: false, label: Text('Tümü'))],
-                            selected: {_mine},
-                            onSelectionChanged: (v) => setState(() => _mine = v.first),
-                          ),
-                        if (!me.can('onay', 'gir'))
-                          const Padding(
-                            padding: EdgeInsets.only(bottom: 4),
-                            child: Text('Görme yetkiniz var; onay vermek için admin "Görsel onaylar" yetkinizi Girer ya da Yönetir yapmalı.',
-                                style: TextStyle(color: kMuted, fontSize: 12)),
-                          ),
-                        const SizedBox(height: 8),
-                        if (total == 0)
-                          const Padding(
-                            padding: EdgeInsets.only(top: 60),
-                            child: Center(child: Text('Onay bekleyen görsel yok.', style: TextStyle(color: kMuted, fontSize: 16))),
-                          ),
-                        for (final d in packs) _ApprovalGroup(key: ValueKey('p-${d.id}'), kind: 'pack', doc: d, mine: _mine),
-                        for (final d in jobs) _ApprovalGroup(key: ValueKey('j-${d.id}'), kind: 'job', doc: d, mine: _mine),
-                      ]),
+            body: qcTab ? TabBarView(children: [body, const QcList()]) : body,
           );
+          return qcTab ? DefaultTabController(length: 2, child: scaffold) : scaffold;
         },
       ),
     );
