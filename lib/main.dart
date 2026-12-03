@@ -27,6 +27,9 @@ part 'trash.dart';
 part 'fperf.dart';
 part 'approvals.dart';
 part 'qc.dart';
+part 'menu.dart';
+part 'surec.dart';
+part 'kolipalet.dart';
 
 // ---------------------------------------------------------------------------
 // Ayarlar
@@ -92,8 +95,13 @@ const Map<String, String> kModules = {
   'tesis': 'Tesis ekipmanları',
   'teknik': 'Teknik hizmet',
   'onay': 'Görsel onaylar',
+  'surec': 'Süreç takibi',
+  'kolipalet': 'Koli / palet hesabı',
   'rapor': 'Raporlar / Excel',
 };
+
+// Süreç takibi varsayılanları (web ile aynı); koli / palet hesabı varsayılan kapalı (admin kişi bazında açar)
+const Map<String, String> kSurecDefault = {'admin': 'yonet', 'ihracat': 'gir', 'planlama': 'gir', 'depo': 'gir', 'kalite': 'gor', 'sef': 'gor', 'vardiya': 'gor'};
 
 // Görsel onaylar varsayılan yetkileri: Görür = paneli görür; Girer = kendi rolüne istenen görselleri onaylar;
 // Yönetir = istenen rol fark etmeksizin tüm görselleri onaylar. Admin kişi bazında değiştirir.
@@ -266,7 +274,7 @@ Map<String, String> defaultPerms(String role) {
   final custom = gCustomRoles[role];
   if (custom != null) return Map<String, String>.from(custom.perms);
   Map<String, String> p(String a, String pk, String pl, String h, String r) =>
-      {'ariza': a, 'paketleme': pk, 'paletleme': pl, 'hat': h, 'uretim': h, 'tesis': kTesisDefault[role] ?? 'yok', 'teknik': kTechDefault[role] ?? 'yok', 'onay': kOnayDefault[role] ?? 'yok', 'rapor': r};
+      {'ariza': a, 'paketleme': pk, 'paletleme': pl, 'hat': h, 'uretim': h, 'tesis': kTesisDefault[role] ?? 'yok', 'teknik': kTechDefault[role] ?? 'yok', 'onay': kOnayDefault[role] ?? 'yok', 'surec': kSurecDefault[role] ?? 'yok', 'kolipalet': role == 'admin' ? 'yonet' : 'yok', 'rapor': r};
   switch (role) {
     case 'admin':
       return p('yonet', 'yonet', 'yonet', 'yonet', 'yonet');
@@ -571,7 +579,7 @@ class Notifier {
     await notif.initialize(settings, onDidReceiveNotificationResponse: (NotificationResponse r) {
       final id = r.payload;
       if (id != null && id.isNotEmpty) {
-        if (!id.startsWith('pack:') && !id.startsWith('mjob:') && !id.startsWith('qc:')) cancel(id);
+        if (!id.startsWith('pack:') && !id.startsWith('mjob:') && !id.startsWith('qc:') && !id.startsWith('sr:')) cancel(id);
         openPayload(id);
       }
     });
@@ -691,6 +699,19 @@ class Notifier {
     await notif.show(id.hashCode & 0x3fffffff, title, body, const NotificationDetails(android: details), payload: 'mfault:$id');
   }
 
+  // Süreç takibi: yeni talep, termin önerisi, talep sonuçlandı, sahipsiz talep (yönetici)
+  static Future<void> srInfo(String procId, String title, String body) async {
+    const details = AndroidNotificationDetails(
+      'surec_v1',
+      'Süreç takibi',
+      channelDescription: 'Bölümünüze gelen talepler ve talep sonuçları',
+      importance: Importance.max,
+      priority: Priority.max,
+      enableVibration: true,
+    );
+    await notif.show(DateTime.now().millisecondsSinceEpoch & 0x3fffffff, title, body, const NotificationDetails(android: details), payload: 'sr:$procId');
+  }
+
   // Gıda güvenliği onayı (Kalite) ve Kalite'nin bilgi / görsel istekleri
   static Future<void> qcInfo(String faultId, String title, String body) async {
     const details = AndroidNotificationDetails(
@@ -729,6 +750,11 @@ void openPayload(String payload) {
     final g = mGroupOf(rest.contains('|') ? rest.split('|').first : 'sargi');
     navKey.currentState?.push(MaterialPageRoute(
         builder: (_) => Scaffold(appBar: AppBar(title: Text(g.title)), body: MachineLive(group: g))));
+    return;
+  }
+  if (payload.startsWith('sr:')) {
+    final id = payload.substring(3);
+    navKey.currentState?.push(MaterialPageRoute(builder: (_) => SurecProcPage(procId: id)));
     return;
   }
   if (payload.startsWith('qc:')) {
@@ -788,11 +814,15 @@ class Watchers {
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _qcCloseSub;
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _qcReplySub;
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _qcAskSub;
+  static StreamSubscription? _srCfgSub;
+  static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _srOpenSub;
+  static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _srDoneSub;
+  static Timer? _srTimer;
   static String _key = '';
   static final Set<String> _seen = <String>{};
 
   static Future<void> ensure(AppUser u) async {
-    final key = '${u.uid}|${u.role}|${u.alarm}|${u.machineAlarm}|${u.approverFlag}|${u.packAlertsFlag}|${u.perm('teknik')}|${u.perm('hat')}|${u.perm('uretim')}|${u.perm('tesis')}|${u.perm('onay')}|${u.lines.join(',')}';
+    final key = '${u.uid}|${u.role}|${u.alarm}|${u.machineAlarm}|${u.approverFlag}|${u.packAlertsFlag}|${u.perm('teknik')}|${u.perm('hat')}|${u.perm('uretim')}|${u.perm('tesis')}|${u.perm('onay')}|${u.perm('surec')}|${u.lines.join(',')}';
     if (key == _key) return;
     await stop();
     _key = key;
@@ -987,9 +1017,52 @@ class Watchers {
       }, onError: (_) {});
     }
 
+    // Süreç takibi: bölümüme yeni talep, bölümümün talebine termin önerisi / sonuç, sahipsiz talep (bölüm yöneticisine)
+    if (u.can('surec', 'gor')) {
+      _srCfgSub = SurecOps.cfgStream().listen((_) {}, onError: (_) {});
+      final since = Timestamp.fromDate(DateTime.now().subtract(const Duration(seconds: 10)));
+      Map<String, SrTask> prev = {};
+      var first = true;
+      _srOpenSub = SurecOps.tasks.where('status', whereIn: kSrOpen).snapshots().listen((s) {
+        final my = SurecOps.myDepts(u);
+        final now = {for (final d in s.docs) d.id: SrTask.fromDoc(d)};
+        if (!first) {
+          for (final t in now.values) {
+            final o = prev[t.id];
+            if (o == null && t.status == 'bekliyor' && my.contains(t.toDept) && t.createdByUid != u.uid && _seen.add('srn:${t.id}')) {
+              Notifier.srInfo(t.procId, 'Yeni talep · ${SurecOps.dn(t.toDept)}: ${t.title}',
+                  '${t.procNo} · ${SurecOps.dn(t.fromDept)} · ${t.createdBy}${t.termin == null ? '' : ' · termin ${fmtDay(t.termin!)}'}');
+            }
+            if (o != null && t.terminProp != null && o.terminProp == null && my.contains(t.fromDept)) {
+              Notifier.srInfo(t.procId, 'Yeni termin önerildi: ${t.title}', '${SurecOps.dn(t.toDept)} · ${t.terminProp!['by'] ?? ''}');
+            }
+          }
+        }
+        prev = now;
+        first = false;
+      }, onError: (_) {});
+      _srDoneSub = SurecOps.tasks.where('doneAt', isGreaterThan: since).snapshots().listen((s) {
+        final my = SurecOps.myDepts(u);
+        for (final c in s.docChanges) {
+          if (c.type == DocumentChangeType.removed) continue;
+          final t = SrTask.fromDoc(c.doc);
+          if (t.open || !my.contains(t.fromDept) || t.ownerUid == u.uid || !_seen.add('srd:${t.id}')) continue;
+          Notifier.srInfo(t.procId, 'Talep sonuçlandı: ${t.title}', '${t.procNo} · ${SurecOps.dn(t.toDept)} · ${kSrSt[t.status] ?? t.status}');
+        }
+      }, onError: (_) {});
+      // sahipsiz talep belirlenen saati geçince bölüm yöneticisine (5 dakikada bir kontrol)
+      _srTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+        for (final t in prev.values) {
+          if (SurecOps.unownedLong(t) && SurecOps.isMgr(u, t.toDept) && _seen.add('sre:${t.id}')) {
+            Notifier.srInfo(t.procId, 'Sahipsiz talep · ${SurecOps.dn(t.toDept)}: ${t.title}', '${t.procNo} · ${srDur(t.dur.unowned)} kimse üstlenmedi');
+          }
+        }
+      });
+    }
+
     if (kIsWeb) return; // web sürümünde arka plan servisi yok
     try {
-      final machineUser = u.can('hat', 'gir') || u.can('uretim', 'gir') || u.can('tesis', 'gir') || u.can('teknik', 'gir');
+      final machineUser = u.can('hat', 'gir') || u.can('uretim', 'gir') || u.can('tesis', 'gir') || u.can('teknik', 'gir') || u.can('surec', 'gir');
       if (!u.machineAlarm && !u.getsPackAlerts && !machineUser && !(kArizaPanel && u.getsAlarm)) {
         await keepAlive.invokeMethod('stop');
       } else {
@@ -1010,6 +1083,14 @@ class Watchers {
     await _qcCloseSub?.cancel();
     await _qcReplySub?.cancel();
     await _qcAskSub?.cancel();
+    await _srCfgSub?.cancel();
+    await _srOpenSub?.cancel();
+    await _srDoneSub?.cancel();
+    _srTimer?.cancel();
+    _srCfgSub = null;
+    _srOpenSub = null;
+    _srDoneSub = null;
+    _srTimer = null;
     _qcCloseSub = null;
     _qcReplySub = null;
     _qcAskSub = null;
@@ -1477,6 +1558,30 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   bool _askedPermissions = false;
+  // Koli / palet: yetkisi olmayan kişiyle kayıt paylaşılmışsa bölüm menüde açılır
+  bool _kpShared = false;
+  String _kpKey = '';
+  StreamSubscription? _kpSub;
+
+  void _kpWatch() {
+    final me = widget.me;
+    final key = me.can('kolipalet', 'gir') ? '' : me.uid;
+    if (key == _kpKey) return;
+    _kpKey = key;
+    _kpSub?.cancel();
+    _kpSub = null;
+    _kpShared = false;
+    if (key.isEmpty) return;
+    _kpSub = db.collection('koliPalet').where('vis.$key', isEqualTo: true).limit(1).snapshots().listen((s) {
+      if (s.size > 0 != _kpShared && mounted) setState(() => _kpShared = s.size > 0);
+    }, onError: (_) {});
+  }
+
+  @override
+  void dispose() {
+    _kpSub?.cancel();
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {
@@ -1492,6 +1597,7 @@ class _HomePageState extends State<HomePage> {
 
   void _setup() {
     currentUser = widget.me;
+    _kpWatch();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!_askedPermissions) {
         _askedPermissions = true;
@@ -1509,114 +1615,65 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  int _module = 0;
+  // Ana menü: bölümler gruplu kutular; tek bölüm yetkisi olan doğrudan o bölümü görür
+  List<String> _modules(AppUser me) {
+    final out = <String>[];
+    void add(String k, bool ok) {
+      if (ok) out.add(k);
+    }
+
+    add('hat', me.can('hat', 'gor'));
+    add('uretim', me.can('uretim', 'gor'));
+    add('tesis', me.can('tesis', 'gor'));
+    add('teknik', !me.isAdmin && me.can('teknik', 'gor'));
+    add('paketleme', me.can('paketleme', 'gor'));
+    add('paletleme', me.can('paletleme', 'gor'));
+    add('kolipalet', me.can('kolipalet', 'gor') || _kpShared);
+    add('onay', me.can('onay', 'gor'));
+    add('surec', me.can('surec', 'gor'));
+    add('ariza', kArizaPanel && me.can('ariza', 'gor'));
+    add('yonetim', me.isAdmin && !kArizaPanel);
+    return out;
+  }
+
+  Widget moduleWidget(BuildContext context, AppUser me, String m) {
+    switch (m) {
+      case 'paketleme':
+        return PackHome(me: me);
+      case 'paletleme':
+        return PalletHome(me: me);
+      case 'hat':
+        return MachineHome(key: const ValueKey('mh-sargi'), me: me, group: kSargi);
+      case 'uretim':
+        return MachineHome(key: const ValueKey('mh-uretim'), me: me, group: kUretim);
+      case 'tesis':
+        return MachineHome(key: const ValueKey('mh-tesis'), me: me, group: kTesis);
+      case 'yonetim':
+        return _adminScaffold(context, me, null);
+      case 'teknik':
+        return TechHome(me: me);
+      case 'onay':
+        return ApprovalsHome(me: me);
+      case 'surec':
+        return SurecHome(me: me);
+      case 'kolipalet':
+        return KoliPaletPage(me: me);
+    }
+    return _arizaScaffold(context, me, null);
+  }
 
   @override
   Widget build(BuildContext context) {
     final me = widget.me;
-    final modules = <String>[];
-    final packFirst = me.role == 'paketci' || me.role == 'kalite' || me.role == 'ihracat' || me.role == 'vardiya' || me.role == 'planlama';
-    if (packFirst && me.can('paketleme', 'gor')) modules.add('paketleme');
-    if (kArizaPanel && me.can('ariza', 'gor')) modules.add('ariza');
-    if (!packFirst && me.can('paketleme', 'gor')) modules.add('paketleme');
-    if (me.can('hat', 'gor')) {
-      if (me.role == 'paketci') {
-        modules.insert(modules.indexOf('paketleme') + 1, 'hat');
-      } else {
-        modules.add('hat');
-      }
-    }
-    if (me.can('uretim', 'gor')) {
-      final i = modules.indexOf('hat');
-      if (i >= 0) {
-        modules.insert(i + 1, 'uretim');
-      } else {
-        modules.add('uretim');
-      }
-    }
-    if (me.can('tesis', 'gor')) {
-      final i = modules.lastIndexWhere((x) => x == 'uretim' || x == 'hat');
-      if (i >= 0) {
-        modules.insert(i + 1, 'tesis');
-      } else {
-        modules.add('tesis');
-      }
-    }
-    // Teknik hizmet sekmesi (admin makine panellerindeki "Arızalar"dan ulaşır)
-    if (!me.isAdmin && me.can('teknik', 'gor')) {
-      if (me.role == 'teknisyen' || me.role == 'sef' || me.can('teknik', 'gir')) {
-        modules.insert(0, 'teknik');
-      } else {
-        modules.add('teknik');
-      }
-    }
-    if (me.role == 'depo' && me.can('paletleme', 'gor')) {
-      modules.insert(0, 'paletleme');
-    } else if (me.can('paletleme', 'gor')) {
-      modules.add('paletleme');
-    }
-    // Görsel onaylar: onay verenlerde ikinci sırada, sadece görenlerde sonda
-    if (me.can('onay', 'gor')) {
-      if (me.can('onay', 'gir') && modules.isNotEmpty) {
-        modules.insert(1, 'onay');
-      } else {
-        modules.add('onay');
-      }
-    }
-    if (me.isAdmin && !kArizaPanel) modules.add('yonetim');
+    final modules = _modules(me);
     if (modules.isEmpty) {
       return const SimpleMessagePage(
         title: 'Panel yetkiniz yok',
         text: 'Admin size bir panel yetkisi verdiğinde ekranlar açılacak.',
       );
     }
-    if (_module >= modules.length) _module = 0;
-    Widget? nav;
-    if (modules.length > 1) {
-      nav = NavigationBar(
-        selectedIndex: _module,
-        onDestinationSelected: (i) => setState(() => _module = i),
-        destinations: [
-          for (final m in modules)
-            NavigationDestination(
-              icon: Icon(const {
-                    'ariza': Icons.build_circle_outlined,
-                    'paketleme': Icons.inventory_2_outlined,
-                    'hat': Icons.precision_manufacturing_outlined,
-                    'uretim': Icons.factory_outlined,
-                    'tesis': Icons.settings_input_component_outlined,
-                    'teknik': Icons.build_circle_outlined,
-                    'paletleme': Icons.layers_outlined,
-                    'onay': Icons.fact_check_outlined,
-                    'yonetim': Icons.manage_accounts_outlined,
-                  }[m] ??
-                  Icons.apps),
-              label: const {
-                    'ariza': 'Arıza',
-                    'paketleme': 'Paketleme',
-                    'hat': 'Sargı',
-                    'uretim': 'Üretim',
-                    'tesis': 'Tesis',
-                    'teknik': 'Arızalar',
-                    'paletleme': 'Paletleme',
-                    'onay': 'Onaylar',
-                    'yonetim': 'Yönetim',
-                  }[m] ??
-                  m,
-            ),
-        ],
-      );
-    }
-    final current = modules[_module];
-    if (current == 'paketleme') return PackHome(me: me, nav: nav);
-    if (current == 'paletleme') return PalletHome(me: me, nav: nav);
-    if (current == 'hat') return MachineHome(key: const ValueKey('mh-sargi'), me: me, nav: nav, group: kSargi);
-    if (current == 'uretim') return MachineHome(key: const ValueKey('mh-uretim'), me: me, nav: nav, group: kUretim);
-    if (current == 'tesis') return MachineHome(key: const ValueKey('mh-tesis'), me: me, nav: nav, group: kTesis);
-    if (current == 'yonetim') return _adminScaffold(context, me, nav);
-    if (current == 'onay') return ApprovalsHome(me: me, nav: nav);
-    if (current == 'teknik') return TechHome(me: me, nav: nav);
-    return _arizaScaffold(context, me, nav);
+    if (modules.length == 1) return moduleWidget(context, me, modules.first);
+    return AppMenuPage(me: me, modules: modules, open: (m) => Navigator.of(context).push(MaterialPageRoute(builder: (c) => moduleWidget(c, me, m))));
   }
 
   // Admin: kullanıcılar ve roller (arıza paneli kaldırıldığı için ayrı sekme)

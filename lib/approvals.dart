@@ -68,12 +68,12 @@ class _ApprovalsHomeState extends State<ApprovalsHome> {
                 Text('${me.name} · ${me.roleLabel}', style: const TextStyle(fontSize: 12, color: Color(0xFFADB5BD))),
               ]),
               actions: [...commonActions(me)],
-              bottom: qcTab ? const TabBar(tabs: [Tab(text: 'Görseller'), Tab(text: 'Arıza gıda onayı')]) : null,
+              bottom: TabBar(isScrollable: qcTab, tabs: [const Tab(text: 'Bekleyenler'), const Tab(text: 'Onaylananlar'), if (qcTab) const Tab(text: 'Arıza gıda onayı')]),
             ),
             bottomNavigationBar: widget.nav,
-            body: qcTab ? TabBarView(children: [body, const QcList()]) : body,
+            body: TabBarView(children: [body, const ApprovedList(), if (qcTab) const QcList()]),
           );
-          return qcTab ? DefaultTabController(length: 2, child: scaffold) : scaffold;
+          return DefaultTabController(length: qcTab ? 3 : 2, child: scaffold);
         },
       ),
     );
@@ -198,4 +198,162 @@ class _ApprovalCard extends StatelessWidget {
         decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
         child: Text(t, style: TextStyle(color: fg, fontSize: 11, fontWeight: FontWeight.w800)),
       );
+}
+
+
+// Onaylananlar: karar verilmiş görseller (paketleme + sargı / üretim), arama ve tarih aralığıyla.
+// Web ile aynı sorgu (photos koleksiyon grubu, status + t dizini gerekir).
+class ApprovedList extends StatefulWidget {
+  const ApprovedList({super.key});
+  @override
+  State<ApprovedList> createState() => _ApprovedListState();
+}
+
+class _ApprovedItem {
+  final String kind, src, title, by, note, decBy, decRole, decNote, url, data, status;
+  final DateTime? t, decAt;
+  _ApprovedItem(this.kind, this.src, this.title, this.by, this.note, this.decBy, this.decRole, this.decNote, this.url, this.data, this.status, this.t, this.decAt);
+}
+
+class _ApprovedListState extends State<ApprovedList> {
+  int _days = 30;
+  String _q = '';
+  Future<List<_ApprovedItem>>? _f;
+
+  @override
+  void initState() {
+    super.initState();
+    _f = _load();
+  }
+
+  Future<List<_ApprovedItem>> _load() async {
+    final since = Timestamp.fromDate(DateTime.now().subtract(Duration(days: _days)));
+    final s = await db
+        .collectionGroup('photos')
+        .where('status', whereIn: ['onaylandi', 'reddedildi'])
+        .where('t', isGreaterThanOrEqualTo: since)
+        .orderBy('t', descending: true)
+        .limit(300)
+        .get();
+    final parents = <String, Map<String, dynamic>>{};
+    for (final d in s.docs) {
+      final par = d.reference.parent.parent;
+      if (par == null || parents.containsKey(par.path)) continue;
+      try {
+        parents[par.path] = (await par.get()).data() ?? <String, dynamic>{};
+      } catch (_) {
+        parents[par.path] = <String, dynamic>{};
+      }
+    }
+    final out = <_ApprovedItem>[];
+    for (final d in s.docs) {
+      final par = d.reference.parent.parent;
+      if (par == null) continue;
+      final col = par.parent.id;
+      if (col != 'packOrders' && col != 'machineJobs') continue;
+      final o = parents[par.path] ?? <String, dynamic>{}, m = d.data();
+      Map<String, dynamic> dec = m['decision'] is Map ? Map<String, dynamic>.from(m['decision'] as Map) : <String, dynamic>{};
+      if (dec.isEmpty && m['approvals'] is Map) {
+        (m['approvals'] as Map).forEach((k, v) {
+          if (dec.isEmpty && v is Map && (v['status'] ?? '').toString().isNotEmpty) dec = {...Map<String, dynamic>.from(v), 'role': k.toString()};
+        });
+      }
+      final pk = col == 'packOrders';
+      out.add(_ApprovedItem(
+        pk ? 'pack' : 'job',
+        pk ? 'Paketleme' : mGroupOf((o['group'] ?? '').toString()).title,
+        'Sipariş ${o['orderNo'] ?? ''} · ${o['productCode'] ?? ''}${pk ? '' : ' · ${o['machineName'] ?? ''}'}',
+        (m['by'] ?? '').toString(),
+        (m['note'] ?? '').toString(),
+        (dec['by'] ?? '').toString(),
+        (dec['role'] ?? '').toString(),
+        (dec['note'] ?? '').toString(),
+        (m['url'] ?? '').toString(),
+        (m['data'] ?? '').toString(),
+        (m['status'] ?? '').toString(),
+        tsToDate(m['t']),
+        tsToDate(dec['t']),
+      ));
+    }
+    return out;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<_ApprovedItem>>(
+      future: _f,
+      builder: (context, snap) {
+        final q = _q.toLowerCase();
+        final list = (snap.data ?? const <_ApprovedItem>[])
+            .where((x) => q.isEmpty || [x.title, x.src, x.by, x.note, x.decBy, x.decNote, approverLabel(x.decRole)].join(' ').toLowerCase().contains(q))
+            .toList();
+        return RefreshIndicator(
+          onRefresh: () async {
+            setState(() => _f = _load());
+            await _f;
+          },
+          child: ListView(padding: const EdgeInsets.fromLTRB(12, 10, 12, 30), children: [
+            Row(children: [
+              Expanded(
+                child: TextField(
+                  decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Ara: sipariş, makine, kişi, not…', isDense: true),
+                  onChanged: (v) => setState(() => _q = v),
+                ),
+              ),
+              const SizedBox(width: 8),
+              DropdownButton<int>(
+                value: _days,
+                items: const [
+                  DropdownMenuItem(value: 7, child: Text('7 gün')),
+                  DropdownMenuItem(value: 30, child: Text('30 gün')),
+                  DropdownMenuItem(value: 90, child: Text('90 gün')),
+                  DropdownMenuItem(value: 365, child: Text('1 yıl')),
+                ],
+                onChanged: (v) => setState(() {
+                  _days = v ?? 30;
+                  _f = _load();
+                }),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            if (snap.connectionState != ConnectionState.done) const Padding(padding: EdgeInsets.only(top: 40), child: Center(child: CircularProgressIndicator())),
+            if (snap.hasError)
+              Padding(
+                padding: const EdgeInsets.only(top: 20),
+                child: Text('Liste okunamadı. Web kurulumundaki arama dizini oluşturulmuş olmalı.\n${snap.error}', style: const TextStyle(color: Color(0xFFC92A2A))),
+              ),
+            if (snap.connectionState == ConnectionState.done && !snap.hasError && list.isEmpty)
+              const Padding(padding: EdgeInsets.only(top: 40), child: Center(child: Text('Bu aralıkta karar verilmiş görsel yok.', style: TextStyle(color: kMuted)))),
+            for (final x in list)
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border(left: BorderSide(color: x.status == 'onaylandi' ? const Color(0xFF1B6B2B) : const Color(0xFFC92A2A), width: 5))),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  GestureDetector(
+                    onTap: () => openStoredImage(context, x.url, x.data),
+                    child: ClipRRect(borderRadius: BorderRadius.circular(8), child: storedImage(x.url, x.data, width: 90, height: 90)),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(x.src, style: const TextStyle(color: kMuted, fontSize: 11, fontWeight: FontWeight.w700)),
+                      Text(x.title, style: const TextStyle(fontWeight: FontWeight.w800)),
+                      Text('Ekleyen: ${x.by} · ${fmtFull(x.t)}', style: const TextStyle(color: kMuted, fontSize: 12)),
+                      if (x.note.isNotEmpty) Text(x.note, style: const TextStyle(fontSize: 13)),
+                      Text(x.status == 'onaylandi' ? '✓ Onaylandı' : '✗ Reddedildi',
+                          style: TextStyle(fontWeight: FontWeight.w800, color: x.status == 'onaylandi' ? const Color(0xFF1B6B2B) : const Color(0xFFC92A2A))),
+                      Text('${x.decBy}${x.decRole.isEmpty ? '' : ' (${approverLabel(x.decRole)})'} · ${fmtFull(x.decAt)}${x.decNote.isEmpty ? '' : ' · ${x.decNote}'}', style: const TextStyle(fontSize: 12)),
+                    ]),
+                  ),
+                ]),
+              ),
+          ]),
+        );
+      },
+    );
+  }
 }
