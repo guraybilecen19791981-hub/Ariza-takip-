@@ -1751,6 +1751,12 @@ Widget _actBtn(BuildContext c, String key, String label, IconData icon, Color co
 
 Future<void> showMachineSheet(BuildContext context, LineMachine m, List<MReason> reasons) async {
   final note = TextEditingController();
+  // Tesis ekipmanları: durumda sadece Çalışıyor / Arızalı / Kapalı (+ ayrı duruşsuz arıza). Üretim duruş nedenleri gösterilmez.
+  List<MReason> statusReasons = reasons;
+  if (m.tesis) {
+    statusReasons = reasons.where((r) => r.fault).toList();
+    if (statusReasons.isEmpty) statusReasons = const [MReason('ariza', 'Arızalı', true, true)];
+  }
   final picked = await showModalBottomSheet<Object>(
     context: context,
     isScrollControlled: true,
@@ -1859,7 +1865,7 @@ Future<void> showMachineSheet(BuildContext context, LineMachine m, List<MReason>
             const SizedBox(height: 6),
             _stateBtn(c, const MReason(kRunKey, 'Çalışıyor', false), m.state),
             const SizedBox(height: 8),
-            for (final r in reasons) ...[
+            for (final r in statusReasons) ...[
               _stateBtn(c, r, m.state),
               const SizedBox(height: 8),
             ],
@@ -2992,6 +2998,7 @@ class MachineSettingsPage extends StatelessWidget {
                       label: const Text('Vardiya ekle'),
                     ),
                     const SizedBox(height: 24),
+                    if (group.key != 'tesis') ...[
                     _title('Duruş nedenleri (${group.title})', '"Çalışıyor" ve "Kapalı / vardiya dışı" sabittir. Zil simgesi olanlar alarm gönderir.'),
                     for (var i = 0; i < reasons.length; i++)
                       _row(
@@ -3015,6 +3022,7 @@ class MachineSettingsPage extends StatelessWidget {
                       icon: const Icon(Icons.add),
                       label: const Text('Duruş nedeni ekle'),
                     ),
+                    ],
                   ]);
                 },
               );

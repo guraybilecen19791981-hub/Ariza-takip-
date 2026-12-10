@@ -69,6 +69,12 @@ class PalletOrder {
   final int nextNo;
   final Map<String, int> packedByProduct;
   final int palletShipped; // siparişten önce ayrı sevk edilen palet sayısı
+  final String qa; // '' | bekliyor | onay  (bitti sonrası kalite onayı)
+  final String qaBy;
+  final DateTime? qaAt;
+  final String qaRejectNote;
+  final String qaRejectBy;
+  final DateTime? qaRejectAt;
 
   PalletOrder({
     required this.id,
@@ -91,6 +97,12 @@ class PalletOrder {
     required this.nextNo,
     required this.packedByProduct,
     this.palletShipped = 0,
+    this.qa = '',
+    this.qaBy = '',
+    this.qaAt,
+    this.qaRejectNote = '',
+    this.qaRejectBy = '',
+    this.qaRejectAt,
   });
 
   factory PalletOrder.fromDoc(DocumentSnapshot<Map<String, dynamic>> d) {
@@ -119,15 +131,23 @@ class PalletOrder {
       nextNo: math.max(1, _toInt(m['nextNo'])),
       packedByProduct: pb,
       palletShipped: _toInt(m['palletShipped']),
+      qa: (m['qa'] ?? '').toString(),
+      qaBy: (m['qaBy'] ?? '').toString(),
+      qaAt: tsToDate(m['qaAt']),
+      qaRejectNote: (m['qaRejectNote'] ?? '').toString(),
+      qaRejectBy: (m['qaRejectBy'] ?? '').toString(),
+      qaRejectAt: tsToDate(m['qaRejectAt']),
     );
   }
 
   bool get isFinished => status == 'bitti';
-  bool get isShipped => isFinished && shippedAt != null;
-  bool get isReady => isFinished && shippedAt == null;
+  bool get qaPending => isFinished && qa == 'bekliyor';       // kalite onayı bekliyor
+  bool get isShipped => isFinished && !qaPending && shippedAt != null;
+  bool get isReady => isFinished && !qaPending && shippedAt == null; // sevke hazır
+  bool get rejected => !isFinished && qaRejectNote.isNotEmpty;       // kalite reddetti, açığa döndü
   bool get partShipped => !isShipped && palletShipped > 0;
   String get partText => partShipped ? '$palletShipped/$palletCount palet ayrı sevk edildi' : '';
-  String get stateLabel => (!isFinished ? 'Açık' : (isShipped ? 'Sevk edildi' : 'Sevke hazır')) + (partShipped ? ' · $partText' : '');
+  String get stateLabel => (!isFinished ? 'Açık' : (qaPending ? 'Kalite onayı bekliyor' : (isShipped ? 'Sevk edildi' : 'Sevke hazır'))) + (partShipped ? ' · $partText' : '');
   int get orderedBoxes => lines.fold(0, (a, l) => a + l.boxes);
 }
 
@@ -295,11 +315,27 @@ class PalletOps {
         'loadedBy': on ? (currentUser?.name ?? '') : '',
       });
 
-  static Future<void> finish(PalletOrder o, String note) => ref(o.id)
-      .update({'status': 'bitti', 'finishedAt': Timestamp.now(), 'finishNote': note, 'shippedAt': null, 'updatedAt': FieldValue.serverTimestamp()});
+  // Bitirince doğrudan sevke hazıra düşmez; kalite onayına gider
+  static Future<void> finish(PalletOrder o, String note) => ref(o.id).update({
+        'status': 'bitti', 'finishedAt': Timestamp.now(), 'finishNote': note, 'shippedAt': null,
+        'qa': 'bekliyor', 'qaReqAt': Timestamp.now(), 'qaReqBy': currentUser?.name ?? '',
+        'qaRejectNote': '', 'qaRejectBy': '', 'qaRejectAt': null, 'updatedAt': FieldValue.serverTimestamp(),
+      });
 
   static Future<void> undo(PalletOrder o) =>
-      ref(o.id).update({'status': 'acik', 'finishedAt': null, 'shippedAt': null, 'updatedAt': FieldValue.serverTimestamp()});
+      ref(o.id).update({'status': 'acik', 'finishedAt': null, 'shippedAt': null, 'qa': '', 'qaReqAt': null, 'updatedAt': FieldValue.serverTimestamp()});
+
+  // Kalite onayladı → sevke hazır
+  static Future<void> qaApprove(PalletOrder o) => ref(o.id).update({
+        'qa': 'onay', 'qaBy': currentUser?.name ?? '', 'qaByUid': currentUser?.uid ?? '', 'qaAt': Timestamp.now(), 'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+  // Kalite reddetti → açık siparişlere döner, not eklenir
+  static Future<void> qaReject(PalletOrder o, String note) => ref(o.id).update({
+        'status': 'acik', 'finishedAt': null, 'shippedAt': null, 'qa': '', 'qaReqAt': null,
+        'qaRejectNote': note, 'qaRejectBy': currentUser?.name ?? '', 'qaRejectByUid': currentUser?.uid ?? '', 'qaRejectAt': Timestamp.now(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
 
   static Future<void> ship(PalletOrder o, DateTime? at) => ref(o.id).update({
         'shippedAt': at == null ? null : Timestamp.fromDate(at),
@@ -356,7 +392,7 @@ class PalletHome extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Scaffold(
         appBar: AppBar(
           title: Column(
@@ -371,7 +407,8 @@ class PalletHome extends StatelessWidget {
             ...commonActions(me),
           ],
           bottom: const TabBar(
-            tabs: [Tab(text: 'Açık'), Tab(text: 'Sevke hazır'), Tab(text: 'Sevk edildi')],
+            isScrollable: true,
+            tabs: [Tab(text: 'Açık'), Tab(text: 'Kalite onayı'), Tab(text: 'Sevke hazır'), Tab(text: 'Sevk edildi')],
             labelColor: Colors.white,
             unselectedLabelColor: Color(0xFFADB5BD),
             indicatorColor: kOrange,
@@ -391,6 +428,7 @@ class PalletHome extends StatelessWidget {
           PalletList(mode: 0),
           PalletList(mode: 1),
           PalletList(mode: 2),
+          PalletList(mode: 3),
         ]),
       ),
     );
@@ -398,7 +436,7 @@ class PalletHome extends StatelessWidget {
 }
 
 class PalletList extends StatefulWidget {
-  final int mode; // 0 açık, 1 sevke hazır, 2 sevk edildi
+  final int mode; // 0 açık, 1 kalite onayı, 2 sevke hazır, 3 sevk edildi
   const PalletList({super.key, required this.mode});
 
   @override
@@ -449,14 +487,14 @@ class _PalletListState extends State<PalletList> {
         if (!snap.hasData) return const Center(child: CircularProgressIndicator());
         final q = _q.trim().toLowerCase();
         final ids = snap.data!.map((o) => o.id).toSet();
-        final list = [...snap.data!, ..._extra.where((x) => !ids.contains(x.id))].where((o) => widget.mode == 0 ? !o.isFinished : (widget.mode == 1 ? o.isReady : o.isShipped)).where((o) {
+        final list = [...snap.data!, ..._extra.where((x) => !ids.contains(x.id))].where((o) => widget.mode == 0 ? !o.isFinished : (widget.mode == 1 ? o.qaPending : (widget.mode == 2 ? o.isReady : o.isShipped))).where((o) {
           if (q.isEmpty) return true;
           return '${o.orderNo} ${o.customer} ${o.lines.map((l) => l.productCode).join(' ')}'.toLowerCase().contains(q);
         }).toList();
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
           children: [
-            if (widget.mode == 2) HistBar(onFind: _find),
+            if (widget.mode == 3) HistBar(onFind: _find),
             TextField(
               decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Sipariş no, müşteri, ürün kodu ara'),
               onChanged: (v) => setState(() => _q = v),
@@ -465,7 +503,7 @@ class _PalletListState extends State<PalletList> {
             if (list.isEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 40),
-                child: Center(child: Text(const ['Açık paletleme yok.', 'Sevke hazır sipariş yok.', 'Sevk edilen sipariş yok.'][widget.mode], style: const TextStyle(color: kMuted))),
+                child: Center(child: Text(const ['Açık paletleme yok.', 'Kalite onayı bekleyen yok.', 'Sevke hazır sipariş yok.', 'Sevk edilen sipariş yok.'][widget.mode], style: const TextStyle(color: kMuted))),
               ),
             for (final o in list)
               Padding(
@@ -484,10 +522,14 @@ class _PalletListState extends State<PalletList> {
                         Expanded(
                           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                             Text('Sipariş ${o.orderNo}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                            if (o.qaPending)
+                              const Text('KALİTE ONAYI BEKLİYOR', style: TextStyle(color: Color(0xFFB35C00), fontWeight: FontWeight.w700)),
                             if (o.isReady)
                               const Text('SEVKE HAZIR', style: TextStyle(color: Color(0xFF1B6B2B), fontWeight: FontWeight.w700)),
                             if (o.isShipped)
                               Text('Sevk edildi: ${fmtDT(o.shippedAt)}', style: const TextStyle(color: Color(0xFF1D4ED8), fontWeight: FontWeight.w600)),
+                            if (o.rejected)
+                              const Text('Kalite reddetti', style: TextStyle(color: Color(0xFFC92A2A), fontWeight: FontWeight.w700)),
                             Text(o.customer.isEmpty ? 'Müşteri girilmedi' : o.customer, style: const TextStyle(color: kMuted)),
                             Text('${o.lines.map((l) => l.productCode).join(', ')}', style: const TextStyle(color: kMuted, fontSize: 13)),
                             Text('${o.createdBy} · ${fmtDT(o.createdAt)}${o.isFinished ? ' · Bitiş ${fmtDT(o.finishedAt)}' : ''}',
@@ -947,6 +989,7 @@ class PalletDetailPage extends StatelessWidget {
           final o = PalletOrder.fromDoc(snap.data!);
           final edit = canEditPallet(o); // günlük işlemler (palet ekleme, bitirme, sevk, görsel ekleme)
           final fix = canFixRecords(); // sipariş / palet düzeltme ve silme yalnız admin
+          final qaCan = currentUser != null && (currentUser!.isAdmin || currentUser!.role == 'kalite'); // kalite onayı yalnız Kalite
           return ListView(
             padding: const EdgeInsets.all(16),
             children: [
@@ -963,8 +1006,8 @@ class PalletDetailPage extends StatelessWidget {
                 ]),
                 _Chip(
                   o.stateLabel,
-                  !o.isFinished ? const Color(0xFFFFE8CC) : (o.isShipped ? const Color(0xFFDBE8FF) : const Color(0xFFD3F9D8)),
-                  !o.isFinished ? const Color(0xFF9A3412) : (o.isShipped ? const Color(0xFF1D4ED8) : const Color(0xFF1B6B2B)),
+                  !o.isFinished ? const Color(0xFFFFE8CC) : (o.qaPending ? const Color(0xFFFFF0D9) : (o.isShipped ? const Color(0xFFDBE8FF) : const Color(0xFFD3F9D8))),
+                  !o.isFinished ? const Color(0xFF9A3412) : (o.qaPending ? const Color(0xFFB35C00) : (o.isShipped ? const Color(0xFF1D4ED8) : const Color(0xFF1B6B2B))),
                 ),
                 if (o.isShipped)
                   Padding(
@@ -976,6 +1019,71 @@ class PalletDetailPage extends StatelessWidget {
                 Text('${o.createdBy} · ${fmtDT(o.createdAt)}${o.isFinished ? ' · Bitiş ${fmtDT(o.finishedAt)}' : ''}', style: const TextStyle(color: kMuted)),
                 if (o.finishNote.isNotEmpty) Text('Bitiş notu: ${o.finishNote}', style: const TextStyle(fontStyle: FontStyle.italic)),
               ])),
+              if (o.qaPending && qaCan) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(color: const Color(0xFFFFFDF7), borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFFF3D19E))),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('Kalite kontrolü', style: TextStyle(fontWeight: FontWeight.w700)),
+                    const Text('Bu işlemi yalnız Kalite yapar.', style: TextStyle(color: kMuted, fontSize: 12)),
+                    const SizedBox(height: 8),
+                    Wrap(spacing: 8, runSpacing: 8, children: [
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: const Color(0xFF1B6B2B), minimumSize: const Size(0, 48)),
+                        onPressed: () async {
+                          if (!await confirm(context, 'Kalite onayı', 'Sipariş ${o.orderNo} sevke hazır olsun mu?', 'Onayla')) return;
+                          try {
+                            await PalletOps.qaApprove(o);
+                            toast('Kalite onaylandı, sevke hazır');
+                          } catch (e) {
+                            toast('Hata: $e');
+                          }
+                        },
+                        icon: const Icon(Icons.check),
+                        label: const Text('Kalite onayla'),
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48), foregroundColor: const Color(0xFFC92A2A)),
+                        onPressed: () async {
+                          final note = await askText(context, 'Reddet — açık siparişlere geri gönder', 'Kalitenin notu / talebi (zorunlu)', ok: 'Reddet');
+                          if (note == null) return;
+                          if (note.trim().isEmpty) {
+                            toast('Not zorunlu');
+                            return;
+                          }
+                          try {
+                            await PalletOps.qaReject(o, note.trim());
+                            toast('Reddedildi, açık siparişlere gönderildi');
+                          } catch (e) {
+                            toast('Hata: $e');
+                          }
+                        },
+                        icon: const Icon(Icons.close),
+                        label: const Text('Reddet (not yaz)'),
+                      ),
+                    ]),
+                  ]),
+                ),
+              ],
+              if (o.qaPending && !qaCan) ...[
+                const SizedBox(height: 10),
+                _box(const Text('Kalite onayı bekleniyor. Kalite onaylayınca sevke hazır olur.', style: TextStyle(color: kMuted))),
+              ],
+              if (o.rejected) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(color: const Color(0xFFFFF5F5), borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFFFFC9C9))),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('Kalite reddetti — açık siparişe döndü', style: TextStyle(color: Color(0xFFC92A2A), fontWeight: FontWeight.w700)),
+                    if (o.qaRejectNote.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(o.qaRejectNote)),
+                    Text('${o.qaRejectBy}${o.qaRejectAt != null ? ' · ${fmtFull(o.qaRejectAt)}' : ''}', style: const TextStyle(color: kMuted, fontSize: 12)),
+                  ]),
+                ),
+              ],
               const SizedBox(height: 10),
               _box(Wrap(spacing: 24, runSpacing: 8, children: [
                 _kv('Palet', '${o.palletCount}'),
@@ -1030,7 +1138,7 @@ class PalletDetailPage extends StatelessWidget {
                     },
                     child: const Text('Bitir'),
                   ),
-                if (o.isFinished && (o.isShipped ? fix : edit))
+                if ((o.isReady && edit) || (o.isShipped && fix))
                   FilledButton.icon(
                     style: FilledButton.styleFrom(backgroundColor: o.isShipped ? kDark : const Color(0xFF1B6B2B), minimumSize: const Size(0, 48)),
                     onPressed: () async {

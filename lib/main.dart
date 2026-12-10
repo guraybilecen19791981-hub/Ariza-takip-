@@ -653,6 +653,20 @@ class Notifier {
         const NotificationDetails(android: details), payload: 'pack:$orderId');
   }
 
+  // Paletleme kalite onayı / reddi
+  static Future<void> palletInfo(String orderId, String title, String body) async {
+    const details = AndroidNotificationDetails(
+      'paket_uyari_v1',
+      'Paketleme uyarıları',
+      channelDescription: 'Ürün yok / kalite onayı bekleniyor duruşları',
+      importance: Importance.max,
+      priority: Priority.max,
+      enableVibration: true,
+    );
+    await notif.show(DateTime.now().millisecondsSinceEpoch & 0x3fffffff, title, body,
+        const NotificationDetails(android: details), payload: 'pal:$orderId');
+  }
+
   // Makine siparişine onay amaçlı görsel eklendi (Kalite / İhracat)
   static Future<void> jobPhoto(String jobId, String title, String body) async {
     const details = AndroidNotificationDetails(
@@ -771,6 +785,11 @@ void openPayload(String payload) {
     }).catchError((_) {});
     return;
   }
+  if (payload.startsWith('pal:')) {
+    final id = payload.substring(4);
+    navKey.currentState?.push(MaterialPageRoute(builder: (_) => PalletDetailPage(orderId: id)));
+    return;
+  }
   if (payload.startsWith('pack:')) {
     final id = payload.substring(5);
     navKey.currentState?.push(MaterialPageRoute(builder: (_) => PackDetailPage(orderId: id)));
@@ -817,12 +836,14 @@ class Watchers {
   static StreamSubscription? _srCfgSub;
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _srOpenSub;
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _srDoneSub;
+  static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _palQaSub;
+  static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _palRejSub;
   static Timer? _srTimer;
   static String _key = '';
   static final Set<String> _seen = <String>{};
 
   static Future<void> ensure(AppUser u) async {
-    final key = '${u.uid}|${u.role}|${u.alarm}|${u.machineAlarm}|${u.approverFlag}|${u.packAlertsFlag}|${u.perm('teknik')}|${u.perm('hat')}|${u.perm('uretim')}|${u.perm('tesis')}|${u.perm('onay')}|${u.perm('surec')}|${u.lines.join(',')}';
+    final key = '${u.uid}|${u.role}|${u.alarm}|${u.machineAlarm}|${u.approverFlag}|${u.packAlertsFlag}|${u.perm('teknik')}|${u.perm('hat')}|${u.perm('uretim')}|${u.perm('tesis')}|${u.perm('onay')}|${u.perm('surec')}|${u.perm('paletleme')}|${u.lines.join(',')}';
     if (key == _key) return;
     await stop();
     _key = key;
@@ -894,15 +915,21 @@ class Watchers {
       }, onError: (_) {});
     }
 
-    // Makine alarmı açık olanlar tüm duruş alarmlarını; teknik hizmet müdürü arıza alarmlarını alır
+    // Makine bildirimleri: teknik hizmet tüm arızaları alır; makine alarmı açık kişiler yalnız kendi hat/bölgelerini (admin hepsi)
     final techBoss = !u.isAdmin && u.can('teknik', 'yonet');
-    if (u.machineAlarm || techBoss) {
+    final techSeesAll = u.isAdmin || techBoss || u.can('teknik', 'gir');
+    if (u.machineAlarm || techSeesAll) {
       final since = Timestamp.fromDate(DateTime.now().subtract(const Duration(seconds: 10)));
       _machSub = db.collection('machineAlerts').where('createdAt', isGreaterThan: since).snapshots().listen((s) {
         for (final c in s.docChanges) {
           if (c.type != DocumentChangeType.added) continue;
           final m = c.doc.data() ?? <String, dynamic>{};
-          if (!u.machineAlarm && m['fault'] != true) continue;
+          final isFault = m['fault'] == true;
+          final line = (m['line'] ?? '').toString();
+          final lineOk = u.isAdmin || u.lines.isEmpty || u.lines.contains(line); // boş hat = hepsi
+          final techSees = isFault && techSeesAll;      // teknik hizmet / admin: tüm arızalar
+          final alarmSees = u.machineAlarm && lineOk;    // makine alarmı açık + kendi hattı (duruş + arıza)
+          if (!techSees && !alarmSees) continue;
           if (!_seen.add('mach:${c.doc.id}')) continue;
           Notifier.machineAlert(
             c.doc.id,
@@ -1060,9 +1087,36 @@ class Watchers {
       });
     }
 
+    // Paletleme kalite onayı: Kalite rolüne "onay bekliyor"
+    if (u.isAdmin || u.role == 'kalite') {
+      final since = Timestamp.fromDate(DateTime.now().subtract(const Duration(seconds: 10)));
+      _palQaSub = db.collection('palletOrders').where('qaReqAt', isGreaterThan: since).snapshots().listen((s) {
+        for (final c in s.docChanges) {
+          if (c.type != DocumentChangeType.added) continue;
+          final m = c.doc.data() ?? <String, dynamic>{};
+          if ((m['qa'] ?? '') != 'bekliyor' || (m['qaReqBy'] ?? '') == u.name) continue;
+          if (!_seen.add('plqa:${c.doc.id}:${(m['qaReqAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0}')) continue;
+          Notifier.palletInfo(c.doc.id, 'Paletleme kalite onayı bekliyor: ${m['orderNo'] ?? ''}', '${m['customer'] ?? ''} · ${m['qaReqBy'] ?? ''}');
+        }
+      }, onError: (_) {});
+    }
+    // Paletleme reddi: paletleme ekibine (açık siparişe döndü)
+    if (u.can('paletleme', 'gir')) {
+      final since = Timestamp.fromDate(DateTime.now().subtract(const Duration(seconds: 10)));
+      _palRejSub = db.collection('palletOrders').where('qaRejectAt', isGreaterThan: since).snapshots().listen((s) {
+        for (final c in s.docChanges) {
+          if (c.type != DocumentChangeType.added) continue;
+          final m = c.doc.data() ?? <String, dynamic>{};
+          if ((m['qaRejectBy'] ?? '') == u.name) continue;
+          if (!_seen.add('plrej:${c.doc.id}:${(m['qaRejectAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0}')) continue;
+          Notifier.palletInfo(c.doc.id, 'Paletleme kalite reddetti: ${m['orderNo'] ?? ''}', '${m['qaRejectNote'] ?? ''} · ${m['qaRejectBy'] ?? ''}');
+        }
+      }, onError: (_) {});
+    }
+
     if (kIsWeb) return; // web sürümünde arka plan servisi yok
     try {
-      final machineUser = u.can('hat', 'gir') || u.can('uretim', 'gir') || u.can('tesis', 'gir') || u.can('teknik', 'gir') || u.can('surec', 'gir');
+      final machineUser = u.can('hat', 'gir') || u.can('uretim', 'gir') || u.can('tesis', 'gir') || u.can('teknik', 'gir') || u.can('surec', 'gir') || u.can('paletleme', 'gir');
       if (!u.machineAlarm && !u.getsPackAlerts && !machineUser && !(kArizaPanel && u.getsAlarm)) {
         await keepAlive.invokeMethod('stop');
       } else {
@@ -1086,10 +1140,14 @@ class Watchers {
     await _srCfgSub?.cancel();
     await _srOpenSub?.cancel();
     await _srDoneSub?.cancel();
+    await _palQaSub?.cancel();
+    await _palRejSub?.cancel();
     _srTimer?.cancel();
     _srCfgSub = null;
     _srOpenSub = null;
     _srDoneSub = null;
+    _palQaSub = null;
+    _palRejSub = null;
     _srTimer = null;
     _qcCloseSub = null;
     _qcReplySub = null;
