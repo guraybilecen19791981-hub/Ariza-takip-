@@ -408,6 +408,9 @@ class AppUser {
   final DateTime? lastSeen;
   final bool active;
   final String via;
+  final bool faultClaim;  // arızayı kendi başına üstlenebilir / başlatabilir
+  final bool faultReport; // arıza bildirebilir (varsayılan açık)
+  final bool faultAssign; // teknisyenlere arıza atayabilir
 
   AppUser({
     required this.uid,
@@ -423,6 +426,9 @@ class AppUser {
     this.lastSeen,
     this.active = false,
     this.via = '',
+    this.faultClaim = false,
+    this.faultReport = true,
+    this.faultAssign = false,
   });
 
   // Son 10 dakika içinde uygulamayı/paneli kullanıyorsa çevrimiçi sayılır
@@ -456,12 +462,19 @@ class AppUser {
       lastSeen: m['lastSeen'] is Timestamp ? (m['lastSeen'] as Timestamp).toDate() : null,
       active: m['active'] == true,
       via: (m['lastSeenVia'] ?? '').toString(),
+      faultClaim: m['faultClaim'] == true,
+      faultReport: m['faultReport'] != false,
+      faultAssign: m['faultAssign'] == true,
     );
   }
 
   String perm(String module) => perms[module] ?? 'yok';
   bool can(String module, String level) => permRank(perm(module)) >= permRank(level);
   bool get isAdmin => role == 'admin';
+  // Teknik hizmet yetkileri (kullanıcı bazında, admin verir)
+  bool get canClaimFault => isAdmin || can('teknik', 'yonet') || faultClaim;
+  bool get canAssignFault => isAdmin || can('teknik', 'yonet') || faultAssign;
+  bool get canReportFault => isAdmin || faultReport;
   bool get getsAlarm => role == 'sef' || alarm;
   bool get getsPackAlerts =>
       role == 'kalite' || role == 'vardiya' || role == 'admin' || role == 'ihracat' || role == 'planlama' || packAlertsFlag || approverFlag || can('onay', 'gir');
@@ -2980,6 +2993,32 @@ class UsersView extends StatelessWidget {
                               ),
                             ),
                         ],
+                      ),
+                      const SizedBox(height: 10),
+                      const Text('Teknik hizmet yetkileri', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                      const Text('Yalnız admin verir/alır', style: TextStyle(fontSize: 11, color: kMuted)),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: u.faultClaim,
+                        title: const Text('Arızayı kendi başına üstlenebilir / başlatabilir'),
+                        subtitle: const Text('Kapalıyken yalnız kendisine atanan arızada “Başla / Bitti” yapar', style: TextStyle(fontSize: 11)),
+                        onChanged: (v) => db.collection('users').doc(u.uid).update({'faultClaim': v}),
+                      ),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: u.faultReport,
+                        title: const Text('Arıza bildirebilir'),
+                        onChanged: (v) => db.collection('users').doc(u.uid).update({'faultReport': v}),
+                      ),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: u.faultAssign,
+                        title: const Text('Arıza atayabilir'),
+                        subtitle: const Text('Teknisyenlere arıza atayabilir', style: TextStyle(fontSize: 11)),
+                        onChanged: (v) => db.collection('users').doc(u.uid).update({'faultAssign': v}),
                       ),
                     ],
                   ],

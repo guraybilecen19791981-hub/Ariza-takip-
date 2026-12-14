@@ -1806,8 +1806,8 @@ Future<void> showMachineSheet(BuildContext context, LineMachine m, List<MReason>
                 label: Text('Açık duruşsuz arızalar (${m.nsFaults.length})', style: const TextStyle(fontWeight: FontWeight.w700)),
               ),
             ],
-            // Duruşsuz arıza her zaman bildirilebilir: bir makinede farklı yerlerde birden çok arıza olabilir
-            if (!m.off) ...[
+            // Duruşsuz arıza bildirme (arıza bildirme yetkisi olanlar)
+            if (!m.off && (currentUser?.canReportFault ?? true)) ...[
               const SizedBox(height: 10),
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFFC92A2A), side: const BorderSide(color: Color(0xFFC92A2A)), minimumSize: const Size.fromHeight(46)),

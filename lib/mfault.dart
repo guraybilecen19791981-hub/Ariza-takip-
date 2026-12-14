@@ -725,6 +725,10 @@ Future<Uint8List?> pickPhotoBytes(BuildContext context) async {
 
 // Operatör: arıza bildirimi (açıklama + isteğe bağlı fotoğraf)
 Future<void> reportFaultFlow(BuildContext context, LineMachine m, MReason r, String note, {bool noStop0 = false}) async {
+  if (!(currentUser?.canReportFault ?? true)) {
+    toast('Arıza bildirme yetkiniz yok.');
+    return;
+  }
   final desc = TextEditingController(text: note);
   final photos = <Uint8List>[];
   final forced = m.hasFault; // makine zaten arızayla duruyor: yeni arıza duruşsuz açılır
@@ -1042,7 +1046,8 @@ class MFaultDetailPage extends StatelessWidget {
           final manage = canTechManage(me);
           final pendingMgr = f.status == 'yonay';
           final mgr = canMgrApprove(me, f);
-          final canStart = !pendingMgr && work && (f.status == 'acik' || f.status == 'atandi') && (f.assigneeUid.isEmpty || mine || mine2 || manage);
+          // Teknisyen atanmamış arızayı ancak "üstlenme" yetkisi varsa başlatabilir; kendisine atanmışsa her zaman
+          final canStart = !pendingMgr && work && (f.status == 'acik' || f.status == 'atandi') && (mine || mine2 || manage || ((me?.canClaimFault ?? false) && f.assigneeUid.isEmpty));
           final canFinish = f.working && (mine || mine2 || manage);
           final canApprove = f.status == 'onay' && canApproveFault(me, f.grp, f.reportedByUid);
           final canComment = work || (me != null && (me.uid == f.reportedByUid || canMachineEnter(me, f.grp)));
@@ -1184,7 +1189,7 @@ class MFaultDetailPage extends StatelessWidget {
                 ]),
               ),
             if (f.open) ...[
-              if (manage && !pendingMgr)
+              if ((me?.canAssignFault ?? false) && !pendingMgr)
                 OutlinedButton.icon(
                   onPressed: () => assignFaultFlow(context, f),
                   icon: const Icon(Icons.person_add_alt),
