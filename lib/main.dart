@@ -411,6 +411,7 @@ class AppUser {
   final bool faultClaim;  // arızayı kendi başına üstlenebilir / başlatabilir
   final bool faultReport; // arıza bildirebilir (varsayılan açık)
   final bool faultAssign; // teknisyenlere arıza atayabilir
+  final bool owner;       // sistem sahibi (kurucu) — başka admin askıya alamaz/silemez
 
   AppUser({
     required this.uid,
@@ -429,6 +430,7 @@ class AppUser {
     this.faultClaim = false,
     this.faultReport = true,
     this.faultAssign = false,
+    this.owner = false,
   });
 
   // Son 10 dakika içinde uygulamayı/paneli kullanıyorsa çevrimiçi sayılır
@@ -465,6 +467,7 @@ class AppUser {
       faultClaim: m['faultClaim'] == true,
       faultReport: m['faultReport'] != false,
       faultAssign: m['faultAssign'] == true,
+      owner: m['owner'] == true,
     );
   }
 
@@ -2787,6 +2790,35 @@ Future<void> exportExcel() async {
   }
 }
 
+// Sistem sahibi (kurucu) koruması: sahip hesabını başka admin askıya alamaz/silemez.
+bool _meOwner() => currentUser?.owner ?? false;
+bool _ownerLock(AppUser u) => u.owner && !_meOwner(); // bu sahip hesabını ben değiştiremem
+
+Future<void> _claimOwnerDialog(BuildContext context, AppUser u) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (_) => AlertDialog(
+      title: const Text('Sistem sahipliği'),
+      content: const Text(
+        'Bu hesabı "sistem sahibi" olarak kilitlersiniz: başka hiçbir admin bu hesabı '
+        'askıya alamaz, rolünü değiştiremez ya da silemez. Bu işlemi yalnız kurucu hesap yapabilir; '
+        'başka admin denerse reddedilir.',
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Vazgeç')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Sahip yap')),
+      ],
+    ),
+  );
+  if (ok != true) return;
+  try {
+    await db.collection('users').doc(u.uid).update({'owner': true});
+    toast('Bu hesap artık sistem sahibi — korumalı.');
+  } catch (e) {
+    toast('Yapılamadı: bunu yalnız kurucu hesap yapabilir.');
+  }
+}
+
 class UsersView extends StatelessWidget {
   const UsersView({super.key});
 
@@ -2884,8 +2916,20 @@ class UsersView extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(u.name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                              Row(children: [
+                                Flexible(child: Text(u.name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600))),
+                                if (u.owner) ...[
+                                  const SizedBox(width: 6),
+                                  const Text('🔒 Sistem sahibi', style: TextStyle(fontSize: 12, color: Color(0xFFB8860B), fontWeight: FontWeight.w600)),
+                                ],
+                              ]),
                               Text(u.email, style: const TextStyle(color: kMuted, fontSize: 13)),
+                              if (_ownerLock(u))
+                                const Padding(
+                                  padding: EdgeInsets.only(top: 4),
+                                  child: Text('Kurucu hesap — korumalı; rolü, şifresi değiştirilemez, silinemez.',
+                                      style: TextStyle(fontSize: 12, color: Color(0xFFB8860B))),
+                                ),
                               const SizedBox(height: 2),
                               Row(children: [
                                 Icon(Icons.circle, size: 10, color: u.isOnline ? const Color(0xFF2F9E44) : const Color(0xFFADB5BD)),
@@ -2899,7 +2943,7 @@ class UsersView extends StatelessWidget {
                           ),
                         ),
                         IconButton(onPressed: () => _rename(context, u), icon: const Icon(Icons.edit), tooltip: 'İsmi düzenle'),
-                        if ((currentUser?.isAdmin ?? false) && u.uid != currentUser?.uid)
+                        if ((currentUser?.isAdmin ?? false) && u.uid != currentUser?.uid && !_ownerLock(u))
                           IconButton(
                             onPressed: () => adminDeleteUserDialog(context, u),
                             icon: const Icon(Icons.person_remove_outlined, color: Color(0xFFC92A2A)),
@@ -2907,6 +2951,14 @@ class UsersView extends StatelessWidget {
                           ),
                       ],
                     ),
+                    if (u.uid == currentUser?.uid && (currentUser?.isAdmin ?? false) && !u.owner) ...[
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: () => _claimOwnerDialog(context, u),
+                        icon: const Icon(Icons.shield_outlined, size: 18, color: Color(0xFFB8860B)),
+                        label: const Text('Bu hesabı sistem sahibi yap'),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     Row(
                       children: [
@@ -2918,7 +2970,7 @@ class UsersView extends StatelessWidget {
                             items: allRoleLabels().entries
                                 .map((e) => DropdownMenuItem<String>(value: e.key, child: Text(e.value)))
                                 .toList(),
-                            onChanged: (v) {
+                            onChanged: _ownerLock(u) ? null : (v) {
                               if (v == null) return;
                               if (u.uid == currentUser?.uid && v != 'admin') {
                                 toast('Kendi admin rolünüzü kaldıramazsınız.');
@@ -2934,7 +2986,7 @@ class UsersView extends StatelessWidget {
                             const Text('Makine', style: TextStyle(fontSize: 12, color: kMuted)),
                             Switch(
                               value: u.machineAlarm,
-                              onChanged: (v) => db.collection('users').doc(u.uid).update({'machineAlarm': v}),
+                              onChanged: _ownerLock(u) ? null : (v) => db.collection('users').doc(u.uid).update({'machineAlarm': v}),
                             ),
                           ],
                         ),
@@ -2950,7 +3002,7 @@ class UsersView extends StatelessWidget {
                           ),
                       ],
                     ),
-                    if (currentUser?.isAdmin == true && u.uid != currentUser?.uid) ...[
+                    if (currentUser?.isAdmin == true && u.uid != currentUser?.uid && !_ownerLock(u)) ...[
                       const SizedBox(height: 8),
                       OutlinedButton.icon(
                         onPressed: () => adminResetPasswordDialog(context, u),

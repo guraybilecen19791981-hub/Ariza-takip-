@@ -1018,6 +1018,8 @@ class PalletDetailPage extends StatelessWidget {
                 Text('Müşteri: ${o.customer.isEmpty ? '-' : o.customer}'),
                 Text('${o.createdBy} · ${fmtDT(o.createdAt)}${o.isFinished ? ' · Bitiş ${fmtDT(o.finishedAt)}' : ''}', style: const TextStyle(color: kMuted)),
                 if (o.finishNote.isNotEmpty) Text('Bitiş notu: ${o.finishNote}', style: const TextStyle(fontStyle: FontStyle.italic)),
+                if ((o.isReady || o.isShipped) && o.qaBy.isNotEmpty)
+                  Text('✔ Kalite onayı: ${o.qaBy}${o.qaAt != null ? ' · ${fmtFull(o.qaAt)}' : ''}', style: const TextStyle(color: Color(0xFF1B6B2B), fontWeight: FontWeight.w600)),
               ])),
               if (o.qaPending && qaCan) ...[
                 const SizedBox(height: 10),
@@ -1455,7 +1457,7 @@ Future<void> exportShipments() async {
     xl.CellValue dbl(double v) => xl.DoubleCellValue(v);
     sh.appendRow(<xl.CellValue?>[
       t('Durum'), t('Sipariş no'), t('Müşteri'), t('Ürünler'), t('Palet'), t('Koli'), t('Adet'), t('Brüt kg'), t('Net kg'),
-      t('Bitiş (sevke hazır)'), t('Sevk tarihi'), t('Not'), t('Notlar'),
+      t('Bitiş (sevke hazır)'), t('Kalite onaylayan'), t('Sevk tarihi'), t('Not'), t('Notlar'),
     ]);
     Map<String, List<MNote>> notes = {};
     try {
@@ -1468,7 +1470,9 @@ Future<void> exportShipments() async {
     for (final o in orders) {
       sh.appendRow(<xl.CellValue?>[
         t(o.stateLabel), t(o.orderNo), t(o.customer), t(o.lines.map((l) => l.productCode).join(', ')), n(o.palletCount), n(o.totalBoxes),
-        n(o.totalUnits), dbl(o.gross), dbl(o.net), t(fmtFull(o.finishedAt)), t(o.isShipped ? fmtFull(o.shippedAt) : ''), t(o.finishNote),
+        n(o.totalUnits), dbl(o.gross), dbl(o.net), t(fmtFull(o.finishedAt)),
+        t(o.qaBy.isEmpty ? '' : '${o.qaBy}${o.qaAt != null ? ' · ${fmtFull(o.qaAt)}' : ''}'),
+        t(o.isShipped ? fmtFull(o.shippedAt) : ''), t(o.finishNote),
         t(NotesOps.joined(notes[o.id])),
       ]);
       final ps = await PalletOps.ref(o.id).collection('pallets').orderBy('no').get();
