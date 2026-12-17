@@ -30,6 +30,9 @@ part 'qc.dart';
 part 'menu.dart';
 part 'surec.dart';
 part 'kolipalet.dart';
+part 'shipments.dart';
+part 'malkabul.dart';
+part 'game.dart';
 
 // ---------------------------------------------------------------------------
 // Ayarlar
@@ -97,6 +100,8 @@ const Map<String, String> kModules = {
   'onay': 'Görsel onaylar',
   'surec': 'Süreç takibi',
   'kolipalet': 'Koli / palet hesabı',
+  'sevk': 'Günlük sevk',
+  'malkabul': 'Mal kabul',
   'rapor': 'Raporlar / Excel',
 };
 
@@ -274,7 +279,7 @@ Map<String, String> defaultPerms(String role) {
   final custom = gCustomRoles[role];
   if (custom != null) return Map<String, String>.from(custom.perms);
   Map<String, String> p(String a, String pk, String pl, String h, String r) =>
-      {'ariza': a, 'paketleme': pk, 'paletleme': pl, 'hat': h, 'uretim': h, 'tesis': kTesisDefault[role] ?? 'yok', 'teknik': kTechDefault[role] ?? 'yok', 'onay': kOnayDefault[role] ?? 'yok', 'surec': kSurecDefault[role] ?? 'yok', 'kolipalet': role == 'admin' ? 'yonet' : 'yok', 'rapor': r};
+      {'ariza': a, 'paketleme': pk, 'paletleme': pl, 'hat': h, 'uretim': h, 'tesis': kTesisDefault[role] ?? 'yok', 'teknik': kTechDefault[role] ?? 'yok', 'onay': kOnayDefault[role] ?? 'yok', 'surec': kSurecDefault[role] ?? 'yok', 'kolipalet': role == 'admin' ? 'yonet' : 'yok', 'sevk': const {'depo': 'gir', 'ihracat': 'gir', 'planlama': 'gor', 'vardiya': 'gor'}[role] ?? 'yok', 'malkabul': const {'depo': 'gir', 'kalite': 'gir', 'ihracat': 'gor', 'planlama': 'gor'}[role] ?? 'yok', 'rapor': r};
   switch (role) {
     case 'admin':
       return p('yonet', 'yonet', 'yonet', 'yonet', 'yonet');
@@ -683,6 +688,20 @@ class Notifier {
         const NotificationDetails(android: details), payload: 'pal:$orderId');
   }
 
+  // Mal kabul bilgisi (kalite kararı bekliyor / 2. görüş istendi)
+  static Future<void> mkInfo(String id, String title, String body) async {
+    const details = AndroidNotificationDetails(
+      'paket_uyari_v1',
+      'Paketleme uyarıları',
+      channelDescription: 'Ürün yok / kalite onayı bekleniyor duruşları',
+      importance: Importance.max,
+      priority: Priority.max,
+      enableVibration: true,
+    );
+    await notif.show(DateTime.now().millisecondsSinceEpoch & 0x3fffffff, title, body,
+        const NotificationDetails(android: details), payload: 'mk:$id');
+  }
+
   // Makine siparişine onay amaçlı görsel eklendi (Kalite / İhracat)
   static Future<void> jobPhoto(String jobId, String title, String body) async {
     const details = AndroidNotificationDetails(
@@ -806,6 +825,12 @@ void openPayload(String payload) {
     navKey.currentState?.push(MaterialPageRoute(builder: (_) => PalletDetailPage(orderId: id)));
     return;
   }
+  if (payload.startsWith('mk:')) {
+    final id = payload.substring(3);
+    final me = currentUser;
+    if (me != null) navKey.currentState?.push(MaterialPageRoute(builder: (_) => MalKabulDetail(me: me, id: id)));
+    return;
+  }
   if (payload.startsWith('pack:')) {
     final id = payload.substring(5);
     navKey.currentState?.push(MaterialPageRoute(builder: (_) => PackDetailPage(orderId: id)));
@@ -854,12 +879,14 @@ class Watchers {
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _srDoneSub;
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _palQaSub;
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _palRejSub;
+  static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _mkNewSub;
+  static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _mkGorusSub;
   static Timer? _srTimer;
   static String _key = '';
   static final Set<String> _seen = <String>{};
 
   static Future<void> ensure(AppUser u) async {
-    final key = '${u.uid}|${u.role}|${u.alarm}|${u.machineAlarm}|${u.approverFlag}|${u.packAlertsFlag}|${u.perm('teknik')}|${u.perm('hat')}|${u.perm('uretim')}|${u.perm('tesis')}|${u.perm('onay')}|${u.perm('surec')}|${u.perm('paletleme')}|${u.lines.join(',')}';
+    final key = '${u.uid}|${u.role}|${u.alarm}|${u.machineAlarm}|${u.approverFlag}|${u.packAlertsFlag}|${u.perm('teknik')}|${u.perm('hat')}|${u.perm('uretim')}|${u.perm('tesis')}|${u.perm('onay')}|${u.perm('surec')}|${u.perm('paletleme')}|${u.perm('malkabul')}|${u.lines.join(',')}';
     if (key == _key) return;
     await stop();
     _key = key;
@@ -1130,6 +1157,36 @@ class Watchers {
       }, onError: (_) {});
     }
 
+    // Mal kabul: yeni kayıt girilince kaliteye "karar bekliyor"
+    if (u.isAdmin || u.role == 'kalite' || u.can('malkabul', 'yonet')) {
+      final since = Timestamp.fromDate(DateTime.now().subtract(const Duration(seconds: 10)));
+      _mkNewSub = db.collection('malKabul').where('createdAt', isGreaterThan: since).snapshots().listen((s) {
+        for (final c in s.docChanges) {
+          if (c.type != DocumentChangeType.added) continue;
+          final m = c.doc.data() ?? <String, dynamic>{};
+          if ((m['onay'] ?? 'bekliyor') != 'bekliyor' || (m['createdByUid'] ?? '') == u.uid) continue;
+          if (!_seen.add('mk:${c.doc.id}')) continue;
+          Notifier.mkInfo(c.doc.id, 'Mal kabul · kalite kararı bekliyor: ${m['firma'] ?? ''}', '${m['urun'] ?? ''} · ${m['createdBy'] ?? ''}');
+        }
+      }, onError: (_) {});
+    }
+    // Mal kabul: 2. görüş istendiğinde ilgili bölümdeki kişiye
+    if (u.isAdmin || u.can('malkabul', 'gor')) {
+      final since = Timestamp.fromDate(DateTime.now().subtract(const Duration(seconds: 10)));
+      _mkGorusSub = db.collection('malKabul').where('gorusReqAt', isGreaterThan: since).snapshots().listen((s) {
+        for (final c in s.docChanges) {
+          if (c.type != DocumentChangeType.added) continue;
+          final m = c.doc.data() ?? <String, dynamic>{};
+          if ((m['gorusDurum'] ?? '') != 'bekliyor') continue;
+          final kime = '${m['gorusKime'] ?? ''}';
+          final tgt = u.isAdmin || u.can('malkabul', 'yonet') || (kime == 'İhracat' && u.role == 'ihracat') || (kime == 'Satınalma' && (u.role == 'satinalma' || u.role == 'planlama'));
+          if (!tgt) continue;
+          if (!_seen.add('mkg:${c.doc.id}:${(m['gorusReqAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0}')) continue;
+          Notifier.mkInfo(c.doc.id, 'Mal kabul · 2. görüş istendi ($kime): ${m['firma'] ?? ''}', '${m['urun'] ?? ''} · ${m['gorusReqBy'] ?? ''}');
+        }
+      }, onError: (_) {});
+    }
+
     if (kIsWeb) return; // web sürümünde arka plan servisi yok
     try {
       final machineUser = u.can('hat', 'gir') || u.can('uretim', 'gir') || u.can('tesis', 'gir') || u.can('teknik', 'gir') || u.can('surec', 'gir') || u.can('paletleme', 'gir');
@@ -1156,6 +1213,8 @@ class Watchers {
     await _srCfgSub?.cancel();
     await _srOpenSub?.cancel();
     await _srDoneSub?.cancel();
+    await _mkNewSub?.cancel();
+    await _mkGorusSub?.cancel();
     await _palQaSub?.cancel();
     await _palRejSub?.cancel();
     _srTimer?.cancel();
@@ -1703,8 +1762,11 @@ class _HomePageState extends State<HomePage> {
     add('paketleme', me.can('paketleme', 'gor'));
     add('paletleme', me.can('paletleme', 'gor'));
     add('kolipalet', me.can('kolipalet', 'gor') || _kpShared);
+    add('sevk', me.can('sevk', 'gor'));
+    add('malkabul', me.can('malkabul', 'gor'));
     add('onay', me.can('onay', 'gor'));
     add('surec', me.can('surec', 'gor'));
+    add('oyun', true);
     add('ariza', kArizaPanel && me.can('ariza', 'gor'));
     add('yonetim', me.isAdmin && !kArizaPanel);
     return out;
@@ -1732,6 +1794,12 @@ class _HomePageState extends State<HomePage> {
         return SurecHome(me: me);
       case 'kolipalet':
         return KoliPaletPage(me: me);
+      case 'sevk':
+        return ShipmentsHome(me: me);
+      case 'malkabul':
+        return MalKabulHome(me: me);
+      case 'oyun':
+        return GamePage(me: me);
     }
     return _arizaScaffold(context, me, null);
   }

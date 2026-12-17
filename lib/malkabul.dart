@@ -1,0 +1,508 @@
+part of 'main.dart';
+
+// ---------------------------------------------------------------------------
+// Mal Kabul: gelen mal kontrolü, kalite onayı, 2. görüş, tedarikçi raporu
+// ---------------------------------------------------------------------------
+const Map<String, String> kMkDecLabel = {'bekliyor': 'Bekliyor', 'kabul': 'Kabul', 'sartli': 'Şartlı kabul', 'red': 'Red'};
+const Map<String, Color> kMkDecColor = {'bekliyor': Color(0xFF9AA0A6), 'kabul': Color(0xFF2F9E44), 'sartli': Color(0xFFE0A43A), 'red': Color(0xFFC92A2A)};
+const double kMkTol = 0.05;
+
+double _mkNum(dynamic v) => (v is num) ? v.toDouble() : double.tryParse('$v') ?? 0;
+
+Map<String, double> mkCalc(Map<String, dynamic> r) {
+  final gelen = _mkNum(r['gelen']), siparis = _mkNum(r['siparis']);
+  final fazla = gelen - siparis;
+  final tol = (siparis * kMkTol).round().toDouble();
+  final gelenYuzde = siparis != 0 ? (fazla / siparis * 1000).round() / 10 : 0.0;
+  final ustuIade = math.max(0, fazla - tol).toDouble();
+  return {'fazla': fazla, 'tol': tol, 'yuzde': gelenYuzde, 'ustu': ustuIade};
+}
+
+bool mkCanEdit(AppUser me) => me.can('malkabul', 'gir');
+bool mkCanQa(AppUser me) => me.isAdmin || me.role == 'kalite' || me.can('malkabul', 'yonet');
+bool mkCanManage(AppUser me) => me.isAdmin || me.can('malkabul', 'yonet');
+bool mkGorusTarget(AppUser me, Map<String, dynamic> r) {
+  if ((r['gorusKime'] ?? '') == '' || r['gorusDurum'] != 'bekliyor') return false;
+  if (me.isAdmin || me.can('malkabul', 'yonet')) return true;
+  if (r['gorusKime'] == 'İhracat') return me.role == 'ihracat';
+  if (r['gorusKime'] == 'Satınalma') return me.role == 'satinalma' || me.role == 'planlama';
+  return false;
+}
+
+Widget mkPill(String? o) {
+  final k = o ?? 'bekliyor';
+  return Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2), decoration: BoxDecoration(color: kMkDecColor[k] ?? kMkDecColor['bekliyor'], borderRadius: BorderRadius.circular(999)), child: Text(kMkDecLabel[k] ?? k, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)));
+}
+
+class MalKabulHome extends StatelessWidget {
+  final AppUser me;
+  const MalKabulHome({super.key, required this.me});
+
+  @override
+  Widget build(BuildContext context) {
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('📥 Mal Kabul', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            Text('${me.name} · ${me.roleLabel}', style: const TextStyle(fontSize: 12, color: Color(0xFFADB5BD))),
+          ]),
+          actions: [
+            if (mkCanManage(me)) IconButton(tooltip: 'Firma / ürün listesi', onPressed: () => _cfgDialog(context), icon: const Icon(Icons.list_alt)),
+            ...commonActions(me),
+          ],
+          bottom: const TabBar(tabs: [Tab(text: 'Kayıtlar'), Tab(text: 'Tedarikçi raporu')], labelColor: Colors.white, unselectedLabelColor: Color(0xFFADB5BD), indicatorColor: kOrange),
+        ),
+        floatingActionButton: mkCanEdit(me)
+            ? FloatingActionButton.extended(backgroundColor: kDark, foregroundColor: Colors.white, onPressed: () => mkAddDialog(context, me, null), icon: const Icon(Icons.add), label: const Text('Yeni'))
+            : null,
+        body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: db.collection('malKabul').orderBy('gun', descending: true).snapshots(),
+          builder: (context, snap) {
+            final list = (snap.data?.docs ?? []).map((d) => {'id': d.id, ...d.data()}).toList();
+            return TabBarView(children: [_records(context, list), _report(context, list)]);
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _records(BuildContext context, List<Map<String, dynamic>> list) {
+    final bekle = list.where((r) => (r['onay'] ?? 'bekliyor') == 'bekliyor').length;
+    final red = list.where((r) => r['onay'] == 'red').length;
+    return ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 90), children: [
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        _kpi('Toplam', '${list.length}'),
+        _kpi('Karar bekliyor', '$bekle'),
+        _kpi('Red', '$red'),
+      ]),
+      const SizedBox(height: 10),
+      if (list.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('Kayıt yok.', style: TextStyle(color: kMuted))),
+      for (final r in list) _card(context, r),
+    ]);
+  }
+
+  Widget _card(BuildContext context, Map<String, dynamic> r) {
+    final c = mkCalc(r);
+    return InkWell(
+      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => MalKabulDetail(me: me, id: '${r['id']}'))),
+      child: _box(Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Expanded(child: Text('${r['firma'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w700))),
+              mkPill('${r['onay'] ?? 'bekliyor'}'),
+            ]),
+            const SizedBox(height: 2),
+            Text('${r['urun'] ?? ''} · Sip. ${r['siparisNo'] ?? '-'} · ${r['gun'] ?? ''}', style: const TextStyle(fontSize: 12, color: kMuted)),
+            Text('Gelen ${_mkNum(r['gelen']).round()}/${_mkNum(r['siparis']).round()} · %${c['yuzde']} · İade ${_mkNum(r['iade']).round()}${(r['onayBy'] ?? '') != '' ? ' · ${r['onayBy']}' : ''}', style: const TextStyle(fontSize: 12)),
+            if ((r['gorusKime'] ?? '') != '')
+              Text('2. görüş: ${r['gorusKime']} · ${r['gorusDurum'] == 'bekliyor' ? '⏳ bekliyor' : r['gorusDurum'] == 'kabul' ? '✔ kabul' : '✖ red'}', style: const TextStyle(fontSize: 12, color: kMuted)),
+          ]),
+        ),
+        const Icon(Icons.chevron_right, color: kMuted),
+      ])),
+    );
+  }
+
+  Widget _kpi(String l, String v) => Container(
+        width: 110,
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(color: Colors.white, border: Border.all(color: const Color(0xFFE6DDCF)), borderRadius: BorderRadius.circular(14)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(l, style: const TextStyle(fontSize: 12, color: kMuted)), Text(v, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800))]),
+      );
+
+  // ---- Tedarikçi raporu ----
+  List<Map<String, dynamic>> _agg(List<Map<String, dynamic>> list) {
+    final m = <String, Map<String, dynamic>>{};
+    for (final r in list) {
+      final f = '${r['firma'] ?? '(firma yok)'}';
+      final a = m.putIfAbsent(f, () => {'firma': f, 'n': 0, 'gelen': 0.0, 'iade': 0.0, 'kabul': 0, 'sartli': 0, 'red': 0, 'sebep': <String, int>{}});
+      a['n'] = (a['n'] as int) + 1;
+      a['gelen'] = (a['gelen'] as double) + _mkNum(r['gelen']);
+      a['iade'] = (a['iade'] as double) + _mkNum(r['iade']);
+      final o = '${r['onay'] ?? 'bekliyor'}';
+      if (a.containsKey(o)) a[o] = (a[o] as int) + 1;
+      if (o == 'red' && (r['redSebebi'] ?? '') != '') {
+        final s = a['sebep'] as Map<String, int>;
+        s['${r['redSebebi']}'] = (s['${r['redSebebi']}'] ?? 0) + 1;
+      }
+    }
+    final out = m.values.map((a) {
+      final gelen = a['gelen'] as double, iade = a['iade'] as double;
+      a['oran'] = gelen != 0 ? (iade / gelen * 1000).round() / 10 : 0.0;
+      final s = a['sebep'] as Map<String, int>;
+      String top = (a['red'] as int) > 0 ? '—' : 'Sorun yok';
+      if (s.isNotEmpty) {
+        top = (s.entries.toList()..sort((x, y) => y.value.compareTo(x.value))).first.key;
+      }
+      a['top'] = top;
+      return a;
+    }).toList()
+      ..sort((x, y) => (y['oran'] as double).compareTo(x['oran'] as double));
+    return out;
+  }
+
+  Widget _report(BuildContext context, List<Map<String, dynamic>> list) {
+    final A = _agg(list);
+    final maxO = A.fold<double>(5, (p, a) => math.max(p, a['oran'] as double));
+    return ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 24), children: [
+      Row(children: [
+        const Expanded(child: Text('İade oranı (%) — firmaya göre', style: TextStyle(fontWeight: FontWeight.w700))),
+        TextButton.icon(onPressed: () => _export(list), icon: const Icon(Icons.download, size: 18), label: const Text('Excel')),
+      ]),
+      const SizedBox(height: 8),
+      SizedBox(
+        height: 180,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            for (final a in A)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+                  Text('%${a['oran']}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                  Container(width: 40, height: ((a['oran'] as double) / maxO * 130).clamp(2, 130).toDouble(), decoration: BoxDecoration(color: (a['oran'] as double) > 5 ? const Color(0xFFC92A2A) : (a['oran'] as double) > 0 ? const Color(0xFFE0A43A) : const Color(0xFF2F9E44), borderRadius: const BorderRadius.vertical(top: Radius.circular(4)))),
+                  const SizedBox(height: 4),
+                  SizedBox(width: 64, child: Text('${a['firma']}', maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: const TextStyle(fontSize: 10, color: kMuted))),
+                ]),
+              ),
+          ]),
+        ),
+      ),
+      const SizedBox(height: 12),
+      for (final a in A)
+        _box(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(child: Text('${a['firma']}', style: const TextStyle(fontWeight: FontWeight.w700))),
+            Text('İade %${a['oran']}', style: TextStyle(fontWeight: FontWeight.w700, color: (a['oran'] as double) > 5 ? const Color(0xFFC92A2A) : const Color(0xFF2F9E44))),
+          ]),
+          Text('Teslimat ${a['n']} · gelen ${(a['gelen'] as double).round()} · iade ${(a['iade'] as double).round()}', style: const TextStyle(fontSize: 12, color: kMuted)),
+          Text('Kabul ${a['kabul']} · Şartlı ${a['sartli']} · Red ${a['red']} · En sık: ${a['top']}', style: const TextStyle(fontSize: 12)),
+        ])),
+    ]);
+  }
+
+  Future<void> _export(List<Map<String, dynamic>> list) async {
+    try {
+      final excel = xl.Excel.createExcel();
+      final s = excel['Mal kabul'];
+      s.appendRow(['Tarih', 'Saat', 'Firma', 'Sipariş No', 'Ürün', 'Birim', 'Gelen', 'Sipariş', 'Fazla/Eksik', '%5 dahil', 'Gelen %', '%5 üstü iade', 'İade', 'Kalite onayı', 'Kalite', 'Red sebebi', '2. görüş', '2. görüş sonucu'].map((e) => xl.TextCellValue(e) as xl.CellValue).toList());
+      final rows = list.toList()..sort((a, b) => '${b['gun']}${b['saat']}'.compareTo('${a['gun']}${a['saat']}'));
+      for (final r in rows) {
+        final c = mkCalc(r);
+        s.appendRow(<xl.CellValue?>[
+          xl.TextCellValue('${r['gun'] ?? ''}'),
+          xl.TextCellValue('${r['saat'] ?? ''}'),
+          xl.TextCellValue('${r['firma'] ?? ''}'),
+          xl.TextCellValue('${r['siparisNo'] ?? ''}'),
+          xl.TextCellValue('${r['urun'] ?? ''}'),
+          xl.TextCellValue('${r['birim'] ?? ''}'),
+          xl.IntCellValue(_mkNum(r['gelen']).round()),
+          xl.IntCellValue(_mkNum(r['siparis']).round()),
+          xl.IntCellValue((c['fazla'] as double).round()),
+          xl.IntCellValue((c['tol'] as double).round()),
+          xl.DoubleCellValue(c['yuzde'] as double),
+          xl.IntCellValue((c['ustu'] as double).round()),
+          xl.IntCellValue(_mkNum(r['iade']).round()),
+          xl.TextCellValue(kMkDecLabel['${r['onay'] ?? 'bekliyor'}'] ?? ''),
+          xl.TextCellValue('${r['onayBy'] ?? ''}'),
+          xl.TextCellValue('${r['redSebebi'] ?? ''}'),
+          xl.TextCellValue('${r['gorusKime'] ?? ''}'),
+          xl.TextCellValue(r['gorusDurum'] != null && r['gorusDurum'] != '' ? (kMkDecLabel['${r['gorusDurum']}'] ?? '${r['gorusDurum']}') : ''),
+        ]);
+      }
+      final rep = excel['Tedarikci raporu'];
+      rep.appendRow(['Firma', 'Teslimat', 'Toplam gelen', 'Toplam iade', 'İade %', 'Kabul', 'Şartlı', 'Red', 'En sık sorun'].map((e) => xl.TextCellValue(e) as xl.CellValue).toList());
+      for (final a in _agg(list)) {
+        rep.appendRow(<xl.CellValue?>[xl.TextCellValue('${a['firma']}'), xl.IntCellValue(a['n'] as int), xl.IntCellValue((a['gelen'] as double).round()), xl.IntCellValue((a['iade'] as double).round()), xl.DoubleCellValue(a['oran'] as double), xl.IntCellValue(a['kabul'] as int), xl.IntCellValue(a['sartli'] as int), xl.IntCellValue(a['red'] as int), xl.TextCellValue('${a['top']}')]);
+      }
+      final bytes = excel.encode();
+      if (bytes == null) return;
+      await shareBytes(bytes, 'mal_kabul_${dayKey(DateTime.now())}.xlsx', 'Bind Mal Kabul');
+    } catch (e) {
+      toast('Excel hatası: $e');
+    }
+  }
+
+  Future<void> _cfgDialog(BuildContext context) async {
+    final doc = await db.collection('config').doc('malKabul').get();
+    final data = doc.data() ?? {};
+    final firms = TextEditingController(text: ((data['firms'] as List?)?.join('\n')) ?? '');
+    final prods = TextEditingController(text: ((data['products'] as List?)?.join('\n')) ?? '');
+    if (!context.mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Firma / ürün listesi'),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('Her satıra bir firma / ürün kodu yazın.', style: TextStyle(fontSize: 12, color: kMuted)),
+          const SizedBox(height: 8),
+          TextField(controller: firms, maxLines: 5, decoration: const InputDecoration(labelText: 'Firmalar', border: OutlineInputBorder())),
+          const SizedBox(height: 8),
+          TextField(controller: prods, maxLines: 5, decoration: const InputDecoration(labelText: 'Ürün kodları', border: OutlineInputBorder())),
+        ])),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Vazgeç')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Kaydet'))],
+      ),
+    );
+    if (ok != true) return;
+    List<String> parse(String s) => s.split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    try {
+      await db.collection('config').doc('malKabul').set({'firms': parse(firms.text), 'products': parse(prods.text)});
+      toast('Liste kaydedildi');
+    } catch (e) {
+      toast('Kaydedilemedi: $e');
+    }
+  }
+}
+
+Future<void> mkAddDialog(BuildContext context, AppUser me, Map<String, dynamic>? r) async {
+  final cfg = await db.collection('config').doc('malKabul').get();
+  final firms = ((cfg.data()?['firms'] as List?)?.map((e) => '$e').toList()) ?? <String>[];
+  final prods = ((cfg.data()?['products'] as List?)?.map((e) => '$e').toList()) ?? <String>[];
+  final gun = TextEditingController(text: r != null ? '${r['gun']}' : dayKey(DateTime.now()));
+  final saat = TextEditingController(text: r != null ? '${r['saat'] ?? ''}' : '');
+  final firmaTxt = TextEditingController(text: r != null ? '${r['firma'] ?? ''}' : '');
+  final urunTxt = TextEditingController(text: r != null ? '${r['urun'] ?? ''}' : '');
+  final sip = TextEditingController(text: r != null ? '${r['siparisNo'] ?? ''}' : '');
+  final gelen = TextEditingController(text: r != null ? '${_mkNum(r['gelen']).round()}' : '0');
+  final siparis = TextEditingController(text: r != null ? '${_mkNum(r['siparis']).round()}' : '0');
+  final iade = TextEditingController(text: r != null ? '${_mkNum(r['iade']).round()}' : '0');
+  final irs = TextEditingController(text: r != null ? '${r['iadeIrs'] ?? ''}' : '');
+  final acik = TextEditingController(text: r != null ? '${r['aciklama'] ?? ''}' : '');
+  String firma = firms.isNotEmpty ? (r != null && firms.contains(r['firma']) ? '${r['firma']}' : firms.first) : '';
+  String urun = prods.isNotEmpty ? (r != null && prods.contains(r['urun']) ? '${r['urun']}' : prods.first) : '';
+  String birim = r != null ? '${r['birim'] ?? 'ADET'}' : 'ADET';
+  if (!context.mounted) return;
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(builder: (ctx, setD) {
+      Widget tf(TextEditingController c, String l, {bool n = false}) => Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: TextField(controller: c, keyboardType: n ? TextInputType.number : TextInputType.text, decoration: InputDecoration(labelText: l, isDense: true)));
+      return AlertDialog(
+        title: Text(r != null ? 'Mal kabul düzenle' : 'Yeni mal kabul'),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          tf(gun, 'Tarih (YYYY-AA-GG)'),
+          tf(saat, 'Saat'),
+          if (firms.isNotEmpty) DropdownButtonFormField<String>(value: firma, isExpanded: true, decoration: const InputDecoration(labelText: 'Firma'), items: firms.map((f) => DropdownMenuItem(value: f, child: Text(f))).toList(), onChanged: (v) => firma = v ?? firma) else tf(firmaTxt, 'Firma'),
+          tf(sip, 'Sipariş No'),
+          if (prods.isNotEmpty) DropdownButtonFormField<String>(value: urun, isExpanded: true, decoration: const InputDecoration(labelText: 'Ürün kodu'), items: prods.map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(), onChanged: (v) => urun = v ?? urun) else tf(urunTxt, 'Ürün kodu'),
+          DropdownButtonFormField<String>(value: birim, decoration: const InputDecoration(labelText: 'Birim'), items: const [DropdownMenuItem(value: 'ADET', child: Text('ADET')), DropdownMenuItem(value: 'KG', child: Text('KG')), DropdownMenuItem(value: 'KOLİ', child: Text('KOLİ')), DropdownMenuItem(value: 'PALET', child: Text('PALET')), DropdownMenuItem(value: 'LT', child: Text('LT'))], onChanged: (v) => birim = v ?? birim),
+          tf(gelen, 'Gelen miktar', n: true),
+          tf(siparis, 'Sipariş miktar', n: true),
+          tf(iade, 'İade miktar', n: true),
+          tf(irs, 'İade irsaliye no'),
+          tf(acik, 'Açıklama'),
+        ])),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Vazgeç')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(r != null ? 'Kaydet' : 'Ekle'))],
+      );
+    }),
+  );
+  if (ok != true) return;
+  final data = {
+    'gun': gun.text.trim(),
+    'saat': saat.text.trim(),
+    'firma': firms.isNotEmpty ? firma : firmaTxt.text.trim(),
+    'siparisNo': sip.text.trim(),
+    'urun': prods.isNotEmpty ? urun : urunTxt.text.trim(),
+    'birim': birim,
+    'gelen': int.tryParse(gelen.text.trim()) ?? 0,
+    'siparis': int.tryParse(siparis.text.trim()) ?? 0,
+    'iade': int.tryParse(iade.text.trim()) ?? 0,
+    'iadeIrs': irs.text.trim(),
+    'aciklama': acik.text.trim(),
+  };
+  try {
+    if (r != null) {
+      await db.collection('malKabul').doc('${r['id']}').update(data);
+    } else {
+      await db.collection('malKabul').add({...data, 'onay': 'bekliyor', 'onayBy': '', 'redSebebi': '', 'kaliteNot': '', 'gorusKime': '', 'gorusDurum': '', 'photoCount': 0, 'createdBy': me.name, 'createdByUid': me.uid, 'createdAt': FieldValue.serverTimestamp()});
+    }
+    toast('Kaydedildi');
+  } catch (e) {
+    toast('Kaydedilemedi: $e');
+  }
+}
+
+class MalKabulDetail extends StatelessWidget {
+  final AppUser me;
+  final String id;
+  const MalKabulDetail({super.key, required this.me, required this.id});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Mal kabul detayı')),
+      body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+        stream: db.collection('malKabul').doc(id).snapshots(),
+        builder: (context, snap) {
+          if (!snap.hasData || !snap.data!.exists) return const Center(child: Text('Kayıt bulunamadı'));
+          final r = {'id': id, ...snap.data!.data()!};
+          final c = mkCalc(r);
+          final canQa = mkCanQa(me), canEdit = mkCanEdit(me), target = mkGorusTarget(me, r);
+          return ListView(padding: const EdgeInsets.all(12), children: [
+            Row(children: [Expanded(child: Text('${r['firma'] ?? ''} · ${r['urun'] ?? ''}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700))), mkPill('${r['onay'] ?? 'bekliyor'}')]),
+            Text('${r['gun'] ?? ''} ${r['saat'] ?? ''} · Sip. ${r['siparisNo'] ?? '-'} · ${r['birim'] ?? ''}', style: const TextStyle(color: kMuted)),
+            const SizedBox(height: 10),
+            _box(Wrap(spacing: 16, runSpacing: 6, children: [
+              _cell('Gelen', '${_mkNum(r['gelen']).round()}'),
+              _cell('Sipariş', '${_mkNum(r['siparis']).round()}'),
+              _cell('Fazla/Eksik', '${(c['fazla'] as double).round()}'),
+              _cell('%5 dahil', '${(c['tol'] as double).round()}'),
+              _cell('Gelen %', '${c['yuzde']}%'),
+              _cell('%5 üstü iade', '${(c['ustu'] as double).round()}'),
+              _cell('İade', '${_mkNum(r['iade']).round()}${(r['iadeIrs'] ?? '') != '' ? ' (irs. ${r['iadeIrs']})' : ''}'),
+            ])),
+            if ((r['aciklama'] ?? '') != '') Padding(padding: const EdgeInsets.only(top: 8), child: Text('Açıklama: ${r['aciklama']}')),
+            const SizedBox(height: 10),
+            _MkPhotos(id: id, canEdit: canEdit, me: me),
+            if (r['onay'] == 'red' && (r['redSebebi'] ?? '') != '') Padding(padding: const EdgeInsets.only(top: 8), child: Text('Red sebebi: ${r['redSebebi']}', style: const TextStyle(color: Color(0xFFC92A2A), fontWeight: FontWeight.w700))),
+            if ((r['kaliteNot'] ?? '') != '') Padding(padding: const EdgeInsets.only(top: 6), child: Text('Kalite notu: ${r['kaliteNot']}')),
+            if ((r['onayBy'] ?? '') != '') Padding(padding: const EdgeInsets.only(top: 6), child: Text('Onaylayan: ${r['onayBy']}${r['onayAt'] != null ? ' · ${fmtFull((r['onayAt'] as Timestamp?)?.toDate())}' : ''}', style: const TextStyle(fontSize: 12, color: kMuted))),
+            if (canQa) ...[
+              const SizedBox(height: 12),
+              const Text('Kalite kararı', style: TextStyle(fontSize: 12, color: kMuted)),
+              const SizedBox(height: 4),
+              Wrap(spacing: 8, children: [
+                FilledButton(style: FilledButton.styleFrom(backgroundColor: const Color(0xFF2F9E44)), onPressed: () => _decide(context, r, 'kabul'), child: const Text('Kabul')),
+                FilledButton(style: FilledButton.styleFrom(backgroundColor: const Color(0xFFE0A43A)), onPressed: () => _decide(context, r, 'sartli'), child: const Text('Şartlı kabul')),
+                FilledButton(style: FilledButton.styleFrom(backgroundColor: const Color(0xFFC92A2A)), onPressed: () => _decide(context, r, 'red'), child: const Text('Red')),
+              ]),
+            ],
+            const SizedBox(height: 12),
+            const Text('2. görüş', style: TextStyle(fontSize: 12, color: kMuted)),
+            if ((r['gorusKime'] ?? '') != '')
+              Text('${r['gorusKime']} · ${r['gorusDurum'] == 'bekliyor' ? '⏳ bekliyor' : r['gorusDurum'] == 'kabul' ? '✔ Kabul' : '✖ Red'}${(r['gorusBy'] ?? '') != '' ? ' · ${r['gorusBy']}' : ''}${(r['gorusNot'] ?? '') != '' ? ' · ${r['gorusNot']}' : ''}')
+            else
+              const Text('İstenmedi', style: TextStyle(color: kMuted)),
+            const SizedBox(height: 6),
+            Wrap(spacing: 8, children: [
+              if (canQa) OutlinedButton(onPressed: () => _gorus(context, r), child: const Text('2. görüş iste')),
+              if (target) ...[
+                OutlinedButton(onPressed: () => _gorusAns(context, r, 'kabul'), child: const Text('Görüş: Kabul', style: TextStyle(color: Color(0xFF2F9E44)))),
+                OutlinedButton(onPressed: () => _gorusAns(context, r, 'red'), child: const Text('Görüş: Red', style: TextStyle(color: Color(0xFFC92A2A)))),
+              ],
+            ]),
+            if (canEdit) ...[const SizedBox(height: 14), OutlinedButton.icon(onPressed: () => mkAddDialog(context, me, r), icon: const Icon(Icons.edit, size: 18), label: const Text('Düzenle'))],
+          ]);
+        },
+      ),
+    );
+  }
+
+  Widget _cell(String l, String v) => Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [Text(l, style: const TextStyle(fontSize: 11, color: kMuted)), Text(v, style: const TextStyle(fontWeight: FontWeight.w700))]);
+
+  Future<void> _decide(BuildContext context, Map<String, dynamic> r, String dec) async {
+    final red = TextEditingController(text: '${r['redSebebi'] ?? ''}');
+    final notu = TextEditingController(text: '${r['kaliteNot'] ?? ''}');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(kMkDecLabel[dec] ?? dec),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (dec == 'red') TextField(controller: red, decoration: const InputDecoration(labelText: 'Red sebebi')),
+          TextField(controller: notu, decoration: const InputDecoration(labelText: 'Kalite notu (isteğe bağlı)')),
+        ]),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Vazgeç')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Kaydet'))],
+      ),
+    );
+    if (ok != true) return;
+    if (dec == 'red' && red.text.trim().isEmpty) {
+      toast('Red sebebi gerekli');
+      return;
+    }
+    try {
+      await db.collection('malKabul').doc(id).update({'onay': dec, 'onayBy': me.name, 'onayByUid': me.uid, 'onayAt': FieldValue.serverTimestamp(), 'kaliteNot': notu.text.trim(), 'redSebebi': dec == 'red' ? red.text.trim() : ''});
+      toast('Karar kaydedildi');
+    } catch (e) {
+      toast('Kaydedilemedi: $e');
+    }
+  }
+
+  Future<void> _gorus(BuildContext context, Map<String, dynamic> r) async {
+    String kime = '${r['gorusKime'] ?? 'Satınalma'}';
+    if (kime != 'Satınalma' && kime != 'İhracat') kime = 'Satınalma';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setD) => AlertDialog(
+            title: const Text('2. görüş iste'),
+            content: DropdownButtonFormField<String>(value: kime, decoration: const InputDecoration(labelText: 'Kime'), items: const [DropdownMenuItem(value: 'Satınalma', child: Text('Satınalma')), DropdownMenuItem(value: 'İhracat', child: Text('İhracat'))], onChanged: (v) => kime = v ?? kime),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Vazgeç')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Bildir'))],
+          )),
+    );
+    if (ok != true) return;
+    try {
+      await db.collection('malKabul').doc(id).update({'gorusKime': kime, 'gorusDurum': 'bekliyor', 'gorusReqBy': me.name, 'gorusReqAt': FieldValue.serverTimestamp(), 'gorusBy': '', 'gorusNot': ''});
+      toast('Bildirim gönderildi');
+    } catch (e) {
+      toast('Gönderilemedi: $e');
+    }
+  }
+
+  Future<void> _gorusAns(BuildContext context, Map<String, dynamic> r, String dec) async {
+    final notu = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(dec == 'kabul' ? 'Görüş: Kabul' : 'Görüş: Red'),
+        content: TextField(controller: notu, decoration: const InputDecoration(labelText: 'Not (isteğe bağlı)')),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Vazgeç')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Gönder'))],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await db.collection('malKabul').doc(id).update({'gorusDurum': dec, 'gorusBy': me.name, 'gorusByUid': me.uid, 'gorusNot': notu.text.trim(), 'gorusAt': FieldValue.serverTimestamp()});
+      toast('Görüşünüz kaydedildi');
+    } catch (e) {
+      toast('Kaydedilemedi: $e');
+    }
+  }
+}
+
+class _MkPhotos extends StatelessWidget {
+  final String id;
+  final bool canEdit;
+  final AppUser me;
+  const _MkPhotos({required this.id, required this.canEdit, required this.me});
+
+  Future<void> _add(BuildContext context) async {
+    try {
+      final picked = await ImagePicker().pickImage(source: ImageSource.camera, maxWidth: 1280, maxHeight: 1280, imageQuality: 60);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > 700000) {
+        toast('Fotoğraf çok büyük, tekrar deneyin.');
+        return;
+      }
+      await db.collection('malKabul').doc(id).collection('photos').add({'data': base64Encode(bytes), 't': FieldValue.serverTimestamp(), 'by': me.name});
+      await db.collection('malKabul').doc(id).update({'photoCount': FieldValue.increment(1)});
+      toast('Görsel eklendi');
+    } catch (e) {
+      toast('Görsel eklenemedi: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: db.collection('malKabul').doc(id).collection('photos').orderBy('t').snapshots(),
+      builder: (context, snap) {
+        final docs = snap.data?.docs ?? [];
+        return _box(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(child: Text('Görseller (${docs.length})', style: const TextStyle(fontWeight: FontWeight.w600))),
+            if (canEdit) TextButton.icon(onPressed: () => _add(context), icon: const Icon(Icons.add_a_photo, size: 18), label: const Text('Ekle')),
+          ]),
+          if (docs.isEmpty) const Text('Görsel yok.', style: TextStyle(color: kMuted)),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final d in docs)
+              GestureDetector(
+                onTap: () => openStoredImage(context, '${d.data()['url'] ?? ''}', '${d.data()['data'] ?? ''}'),
+                child: ClipRRect(borderRadius: BorderRadius.circular(8), child: storedImage('${d.data()['url'] ?? ''}', '${d.data()['data'] ?? ''}', width: 90, height: 90)),
+              ),
+          ]),
+        ]));
+      },
+    );
+  }
+}

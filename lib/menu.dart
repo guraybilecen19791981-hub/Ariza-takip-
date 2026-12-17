@@ -7,9 +7,10 @@ part of 'main.dart';
 
 const List<MapEntry<String, List<String>>> kMenuGroups = [
   MapEntry('Üretim', ['hat', 'uretim', 'tesis', 'teknik']),
-  MapEntry('Paketleme ve depo', ['paketleme', 'paletleme', 'kolipalet']),
-  MapEntry('Kalite ve onay', ['onay']),
+  MapEntry('Paketleme ve depo', ['paketleme', 'paletleme', 'kolipalet', 'sevk']),
+  MapEntry('Kalite ve onay', ['onay', 'malkabul']),
   MapEntry('Ofis ve süreçler', ['surec']),
+  MapEntry('Mola', ['oyun']),
   MapEntry('Yönetim', ['yonetim', 'ariza']),
 ];
 const Map<String, String> kMenuTitle = {
@@ -20,6 +21,9 @@ const Map<String, String> kMenuTitle = {
   'paketleme': 'Paketleme',
   'paletleme': 'Paletleme',
   'kolipalet': 'Koli / palet hesabı',
+  'sevk': 'Günlük sevkler',
+  'malkabul': 'Mal kabul',
+  'oyun': 'Oyunlar',
   'onay': 'Görsel onaylar',
   'surec': 'Süreç takibi',
   'yonetim': 'Kullanıcılar',
@@ -33,6 +37,9 @@ const Map<String, IconData> kMenuIcon = {
   'paketleme': Icons.inventory_2_outlined,
   'paletleme': Icons.layers_outlined,
   'kolipalet': Icons.straighten,
+  'sevk': Icons.local_shipping_outlined,
+  'malkabul': Icons.move_to_inbox_outlined,
+  'oyun': Icons.videogame_asset_outlined,
   'onay': Icons.fact_check_outlined,
   'surec': Icons.swap_horiz,
   'yonetim': Icons.manage_accounts_outlined,
@@ -46,6 +53,9 @@ const Map<String, Color> kMenuColor = {
   'paketleme': Color(0xFFC2410C),
   'paletleme': Color(0xFF1D4ED8),
   'kolipalet': Color(0xFF6B4F00),
+  'sevk': Color(0xFF1D4ED8),
+  'malkabul': Color(0xFF0B7285),
+  'oyun': Color(0xFFB35C00),
   'onay': Color(0xFFB35C00),
   'surec': Color(0xFF7048E8),
   'yonetim': Color(0xFF374151),
