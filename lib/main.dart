@@ -32,6 +32,7 @@ part 'surec.dart';
 part 'kolipalet.dart';
 part 'shipments.dart';
 part 'malkabul.dart';
+part 'lojistik.dart';
 part 'game.dart';
 
 // ---------------------------------------------------------------------------
@@ -102,6 +103,7 @@ const Map<String, String> kModules = {
   'kolipalet': 'Koli / palet hesabı',
   'sevk': 'Günlük sevk',
   'malkabul': 'Mal kabul',
+  'lojistik': 'Lojistik maliyet',
   'rapor': 'Raporlar / Excel',
 };
 
@@ -279,7 +281,7 @@ Map<String, String> defaultPerms(String role) {
   final custom = gCustomRoles[role];
   if (custom != null) return Map<String, String>.from(custom.perms);
   Map<String, String> p(String a, String pk, String pl, String h, String r) =>
-      {'ariza': a, 'paketleme': pk, 'paletleme': pl, 'hat': h, 'uretim': h, 'tesis': kTesisDefault[role] ?? 'yok', 'teknik': kTechDefault[role] ?? 'yok', 'onay': kOnayDefault[role] ?? 'yok', 'surec': kSurecDefault[role] ?? 'yok', 'kolipalet': role == 'admin' ? 'yonet' : 'yok', 'sevk': const {'depo': 'gir', 'ihracat': 'gir', 'planlama': 'gor', 'vardiya': 'gor'}[role] ?? 'yok', 'malkabul': const {'depo': 'gir', 'kalite': 'gir', 'ihracat': 'gor', 'planlama': 'gor'}[role] ?? 'yok', 'rapor': r};
+      {'ariza': a, 'paketleme': pk, 'paletleme': pl, 'hat': h, 'uretim': h, 'tesis': kTesisDefault[role] ?? 'yok', 'teknik': kTechDefault[role] ?? 'yok', 'onay': kOnayDefault[role] ?? 'yok', 'surec': kSurecDefault[role] ?? 'yok', 'kolipalet': role == 'admin' ? 'yonet' : 'yok', 'sevk': const {'depo': 'gir', 'ihracat': 'gir', 'planlama': 'gor', 'vardiya': 'gor'}[role] ?? 'yok', 'malkabul': const {'depo': 'gir', 'kalite': 'gir', 'ihracat': 'gor', 'planlama': 'gor'}[role] ?? 'yok', 'lojistik': role == 'admin' ? 'yonet' : (const {'ihracat': 'gir', 'planlama': 'gir'}[role] ?? 'yok'), 'rapor': r};
   switch (role) {
     case 'admin':
       return p('yonet', 'yonet', 'yonet', 'yonet', 'yonet');
@@ -1764,6 +1766,7 @@ class _HomePageState extends State<HomePage> {
     add('kolipalet', me.can('kolipalet', 'gor') || _kpShared);
     add('sevk', me.can('sevk', 'gor'));
     add('malkabul', me.can('malkabul', 'gor'));
+    add('lojistik', me.can('lojistik', 'gor'));
     add('onay', me.can('onay', 'gor'));
     add('surec', me.can('surec', 'gor'));
     add('oyun', true);
@@ -1798,6 +1801,8 @@ class _HomePageState extends State<HomePage> {
         return ShipmentsHome(me: me);
       case 'malkabul':
         return MalKabulHome(me: me);
+      case 'lojistik':
+        return LojistikHome(me: me);
       case 'oyun':
         return GamePage(me: me);
     }

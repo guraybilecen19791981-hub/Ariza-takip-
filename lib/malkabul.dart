@@ -68,9 +68,25 @@ class MalKabulHome extends StatelessWidget {
     );
   }
 
+  // Parça parça gelen aynı sipariş+ürün için kümülatif toplam (birden fazla teslimat varsa)
+  Map<String, Map<String, num>> _buildCum(List<Map<String, dynamic>> list) {
+    final cum = <String, Map<String, num>>{};
+    for (final r in list) {
+      final sip = '${r['siparisNo'] ?? ''}'.trim();
+      final urun = '${r['urun'] ?? ''}'.trim();
+      if (sip.isEmpty || urun.isEmpty) continue;
+      final m = cum.putIfAbsent('$sip|$urun', () => {'gelen': 0, 'siparis': 0, 'n': 0});
+      m['gelen'] = m['gelen']! + _mkNum(r['gelen']);
+      m['siparis'] = math.max(m['siparis']!, _mkNum(r['siparis']));
+      m['n'] = m['n']! + 1;
+    }
+    return cum;
+  }
+
   Widget _records(BuildContext context, List<Map<String, dynamic>> list) {
     final bekle = list.where((r) => (r['onay'] ?? 'bekliyor') == 'bekliyor').length;
     final red = list.where((r) => r['onay'] == 'red').length;
+    final cum = _buildCum(list);
     return ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 90), children: [
       Wrap(spacing: 8, runSpacing: 8, children: [
         _kpi('Toplam', '${list.length}'),
@@ -79,12 +95,29 @@ class MalKabulHome extends StatelessWidget {
       ]),
       const SizedBox(height: 10),
       if (list.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('Kayıt yok.', style: TextStyle(color: kMuted))),
-      for (final r in list) _card(context, r),
+      for (final r in list) _card(context, r, cum),
     ]);
   }
 
-  Widget _card(BuildContext context, Map<String, dynamic> r) {
+  Widget _card(BuildContext context, Map<String, dynamic> r, Map<String, Map<String, num>> cum) {
     final c = mkCalc(r);
+    final sip = '${r['siparisNo'] ?? ''}'.trim(), urun = '${r['urun'] ?? ''}'.trim();
+    final g = (sip.isNotEmpty && urun.isNotEmpty) ? cum['$sip|$urun'] : null;
+    final cumWidget = (g != null && (g['n'] ?? 0) > 1)
+        ? Builder(builder: (_) {
+            final gel = g['gelen']!.round(), sipT = g['siparis']!.round();
+            final kalan = sipT - gel;
+            final yuz = sipT > 0 ? (gel / sipT * 100).round() : 0;
+            final tam = gel >= sipT && sipT > 0;
+            return Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                'Σ $gel/$sipT · kalan ${kalan < 0 ? 0 : kalan} · %$yuz (${g['n']!.round()} teslimat)',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: tam ? const Color(0xFF2F9E44) : const Color(0xFFB35C00)),
+              ),
+            );
+          })
+        : null;
     return InkWell(
       onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => MalKabulDetail(me: me, id: '${r['id']}'))),
       child: _box(Row(children: [
@@ -97,6 +130,7 @@ class MalKabulHome extends StatelessWidget {
             const SizedBox(height: 2),
             Text('${r['urun'] ?? ''}${(r['urunAd'] ?? '') != '' ? ' · ${r['urunAd']}' : ''} · Sip. ${r['siparisNo'] ?? '-'} · ${r['gun'] ?? ''}', style: const TextStyle(fontSize: 12, color: kMuted)),
             Text('Gelen ${_mkNum(r['gelen']).round()}/${_mkNum(r['siparis']).round()} · %${c['yuzde']} · İade ${_mkNum(r['iade']).round()}${(r['onayBy'] ?? '') != '' ? ' · ${r['onayBy']}' : ''}', style: const TextStyle(fontSize: 12)),
+            if (cumWidget != null) cumWidget,
             if ((r['gorusKime'] ?? '') != '')
               Text('2. görüş: ${r['gorusKime']} · ${r['gorusDurum'] == 'bekliyor' ? '⏳ bekliyor' : r['gorusDurum'] == 'kabul' ? '✔ kabul' : '✖ red'}', style: const TextStyle(fontSize: 12, color: kMuted)),
           ]),
@@ -232,26 +266,49 @@ class MalKabulHome extends StatelessWidget {
     final doc = await db.collection('config').doc('malKabul').get();
     final data = doc.data() ?? {};
     final firms = TextEditingController(text: ((data['firms'] as List?)?.join('\n')) ?? '');
-    final prods = TextEditingController(text: ((data['products'] as List?)?.join('\n')) ?? '');
+    // Ürün kodu + ürün adı: kayıtlı prodMap'ten "kod<TAB>ad" satırları; yoksa eski kod listesi
+    final pm = (data['prodMap'] is Map) ? Map<String, dynamic>.from(data['prodMap'] as Map) : <String, dynamic>{};
+    String prodText;
+    if (pm.isNotEmpty) {
+      prodText = pm.entries.map((e) => '${e.key}\t${e.value}').join('\n');
+    } else {
+      prodText = ((data['products'] as List?)?.join('\n')) ?? '';
+    }
+    final prods = TextEditingController(text: prodText);
     if (!context.mounted) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Firma / ürün listesi'),
-        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('Her satıra bir firma / ürün kodu yazın.', style: TextStyle(fontSize: 12, color: kMuted)),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Her satıra bir firma yazın.', style: TextStyle(fontSize: 12, color: kMuted)),
           const SizedBox(height: 8),
-          TextField(controller: firms, maxLines: 5, decoration: const InputDecoration(labelText: 'Firmalar', border: OutlineInputBorder())),
-          const SizedBox(height: 8),
-          TextField(controller: prods, maxLines: 5, decoration: const InputDecoration(labelText: 'Ürün kodları', border: OutlineInputBorder())),
+          TextField(controller: firms, maxLines: 4, decoration: const InputDecoration(labelText: 'Firmalar', border: OutlineInputBorder())),
+          const SizedBox(height: 12),
+          const Text('Ürün kodu + ürün adı (Excel\'den yapıştır)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+          const Text('Her satıra: ürün kodu, sonra TAB/boşluk, sonra ürün adı. Kayıtta kodu girince adı otomatik gelir.', style: TextStyle(fontSize: 11, color: kMuted)),
+          const SizedBox(height: 6),
+          TextField(controller: prods, maxLines: 7, decoration: const InputDecoration(labelText: 'Ürün kodu + adı', border: OutlineInputBorder(), hintText: '20000034\tBOOK OF LOVE')),
         ])),
         actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Vazgeç')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Kaydet'))],
       ),
     );
     if (ok != true) return;
-    List<String> parse(String s) => s.split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    List<String> parseFirms(String s) => s.split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    final products = <String>[];
+    final prodMap = <String, String>{};
+    for (final line in prods.text.split('\n')) {
+      final t = line.trim();
+      if (t.isEmpty) continue;
+      final parts = t.split(RegExp(r'\t|;|  +')).map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+      if (parts.isEmpty) continue;
+      final kod = parts[0];
+      final ad = parts.length > 1 ? parts.sublist(1).join(' ') : '';
+      if (!products.contains(kod)) products.add(kod);
+      if (ad.isNotEmpty) prodMap[kod] = ad;
+    }
     try {
-      await db.collection('config').doc('malKabul').set({'firms': parse(firms.text), 'products': parse(prods.text)});
+      await db.collection('config').doc('malKabul').set({'firms': parseFirms(firms.text), 'products': products, 'prodMap': prodMap});
       toast('Liste kaydedildi');
     } catch (e) {
       toast('Kaydedilemedi: $e');
@@ -263,6 +320,7 @@ Future<void> mkAddDialog(BuildContext context, AppUser me, Map<String, dynamic>?
   final cfg = await db.collection('config').doc('malKabul').get();
   final firms = ((cfg.data()?['firms'] as List?)?.map((e) => '$e').toList()) ?? <String>[];
   final prods = ((cfg.data()?['products'] as List?)?.map((e) => '$e').toList()) ?? <String>[];
+  final prodMap = (cfg.data()?['prodMap'] is Map) ? (cfg.data()!['prodMap'] as Map).map((k, v) => MapEntry('$k', '$v')) : <String, String>{};
   final gun = TextEditingController(text: r != null ? '${r['gun']}' : dayKey(DateTime.now()));
   final saat = TextEditingController(text: r != null ? '${r['saat'] ?? ''}' : '');
   final firmaTxt = TextEditingController(text: r != null ? '${r['firma'] ?? ''}' : '');
@@ -277,6 +335,8 @@ Future<void> mkAddDialog(BuildContext context, AppUser me, Map<String, dynamic>?
   String firma = firms.isNotEmpty ? (r != null && firms.contains(r['firma']) ? '${r['firma']}' : firms.first) : '';
   String urun = prods.isNotEmpty ? (r != null && prods.contains(r['urun']) ? '${r['urun']}' : prods.first) : '';
   String birim = r != null ? '${r['birim'] ?? 'ADET'}' : 'ADET';
+  // Yeni kayıtta seçili ürün koduna karşılık gelen adı otomatik doldur
+  if (r == null && urun.isNotEmpty && urunAd.text.isEmpty && (prodMap[urun] ?? '').isNotEmpty) urunAd.text = prodMap[urun]!;
   if (!context.mounted) return;
   final ok = await showDialog<bool>(
     context: context,
@@ -289,7 +349,25 @@ Future<void> mkAddDialog(BuildContext context, AppUser me, Map<String, dynamic>?
           tf(saat, 'Saat'),
           if (firms.isNotEmpty) DropdownButtonFormField<String>(value: firma, isExpanded: true, decoration: const InputDecoration(labelText: 'Firma'), items: firms.map((f) => DropdownMenuItem(value: f, child: Text(f))).toList(), onChanged: (v) => firma = v ?? firma) else tf(firmaTxt, 'Firma'),
           tf(sip, 'Sipariş No'),
-          if (prods.isNotEmpty) DropdownButtonFormField<String>(value: urun, isExpanded: true, decoration: const InputDecoration(labelText: 'Ürün kodu'), items: prods.map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(), onChanged: (v) => urun = v ?? urun) else tf(urunTxt, 'Ürün kodu'),
+          if (prods.isNotEmpty)
+            DropdownButtonFormField<String>(
+                value: urun,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Ürün kodu'),
+                items: prods.map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(),
+                onChanged: (v) {
+                  urun = v ?? urun;
+                  final nm = prodMap[urun];
+                  if (nm != null && nm.isNotEmpty) setD(() => urunAd.text = nm);
+                })
+          else
+            TextField(
+                controller: urunTxt,
+                decoration: const InputDecoration(labelText: 'Ürün kodu', isDense: true),
+                onChanged: (v) {
+                  final nm = prodMap[v.trim()];
+                  if (nm != null && nm.isNotEmpty) urunAd.text = nm;
+                }),
           tf(urunAd, 'Ürün adı'),
           DropdownButtonFormField<String>(value: birim, decoration: const InputDecoration(labelText: 'Birim'), items: const [DropdownMenuItem(value: 'ADET', child: Text('ADET')), DropdownMenuItem(value: 'KG', child: Text('KG')), DropdownMenuItem(value: 'KOLİ', child: Text('KOLİ')), DropdownMenuItem(value: 'PALET', child: Text('PALET')), DropdownMenuItem(value: 'LT', child: Text('LT'))], onChanged: (v) => birim = v ?? birim),
           tf(gelen, 'Gelen miktar', n: true),

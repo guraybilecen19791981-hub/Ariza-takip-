@@ -25,8 +25,11 @@ class ShipmentsHome extends StatefulWidget {
 class _ShipmentsHomeState extends State<ShipmentsHome> {
   String _view = 'ay';
   int _year = DateTime.now().year;
+  String _sevkTab = 'bugun'; // bugun | gecmis
+  String _sevkDay = dayKey(DateTime.now());
 
   bool get _canEdit => widget.me.can('sevk', 'gir');
+  bool get _isAdmin => widget.me.isAdmin;
 
   @override
   Widget build(BuildContext context) {
@@ -55,7 +58,12 @@ class _ShipmentsHomeState extends State<ShipmentsHome> {
           }
           final grand = kSevkKeys.fold<double>(0, (s, k) => s + tot[k]!);
           final tk = dayKey(DateTime.now());
-          final today = list.where((r) => r['gun'] == tk).toList()..sort((a, b) => '${a['saat']}'.compareTo('${b['saat']}'));
+          final isGec = _sevkTab == 'gecmis';
+          final listDay = isGec ? _sevkDay : tk;
+          final rows = list.where((r) => r['gun'] == listDay).toList()..sort((a, b) => '${a['saat']}'.compareTo('${b['saat']}'));
+          // Geçmişte düzeltme/silme yalnız admin; bugün girme yetkisi olan düzenler
+          final rowEdit = isGec ? _isAdmin : _canEdit;
+          final rowDel = isGec && _isAdmin;
           return ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 90), children: [
             Wrap(spacing: 8, runSpacing: 8, children: [
               _kpi('Toplam palet ($yr)', _fmt(grand), const Color(0xFFC98F2C)),
@@ -86,11 +94,39 @@ class _ShipmentsHomeState extends State<ShipmentsHome> {
             ])),
             const SizedBox(height: 12),
             Row(children: [
-              Expanded(child: Text('Bugünkü sevkler · ${today.length} araç', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
+              Expanded(
+                child: Text(isGec ? 'Geçmiş sevkler · ${rows.length} araç' : 'Bugünkü sevkler · ${rows.length} araç',
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              ),
               TextButton.icon(onPressed: () => _export(list), icon: const Icon(Icons.download, size: 18), label: const Text('Excel')),
             ]),
-            if (today.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('Bugün kayıt yok.', style: TextStyle(color: kMuted))),
-            for (final r in today) _rowCard(r),
+            const SizedBox(height: 6),
+            SegmentedButton<String>(
+              segments: const [ButtonSegment(value: 'bugun', label: Text('Bugün')), ButtonSegment(value: 'gecmis', label: Text('Geçmiş'))],
+              selected: {_sevkTab},
+              onSelectionChanged: (v) => setState(() => _sevkTab = v.first),
+            ),
+            if (isGec)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.calendar_today, size: 18),
+                  label: Text('Tarih: $_sevkDay'),
+                  onPressed: () async {
+                    final parts = _sevkDay.split('-');
+                    final cur = parts.length == 3
+                        ? DateTime(int.tryParse(parts[0]) ?? DateTime.now().year, int.tryParse(parts[1]) ?? 1, int.tryParse(parts[2]) ?? 1)
+                        : DateTime.now();
+                    final d = await showDatePicker(context: context, initialDate: cur, firstDate: DateTime(2023), lastDate: DateTime.now());
+                    if (d != null) setState(() => _sevkDay = dayKey(d));
+                  },
+                ),
+              ),
+            if (isGec && _isAdmin)
+              const Padding(padding: EdgeInsets.only(top: 4), child: Text('Geçmiş kayıtları düzeltebilir/silebilirsiniz (admin).', style: TextStyle(fontSize: 11, color: kMuted))),
+            const SizedBox(height: 6),
+            if (rows.isEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(isGec ? 'Bu günde kayıt yok.' : 'Bugün kayıt yok.', style: const TextStyle(color: kMuted))),
+            for (final r in rows) _rowCard(r, rowEdit, rowDel),
           ]);
         },
       ),
@@ -197,7 +233,7 @@ class _ShipmentsHomeState extends State<ShipmentsHome> {
     return out;
   }
 
-  Widget _rowCard(Map<String, dynamic> r) {
+  Widget _rowCard(Map<String, dynamic> r, [bool edit = false, bool del = false]) {
     final g = sevkGrpOf(r);
     return _box(Row(children: [
       SizedBox(width: 48, child: Text('${r['saat'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w600))),
@@ -215,8 +251,19 @@ class _ShipmentsHomeState extends State<ShipmentsHome> {
         Text('${sevkPaletOf(r).round()} palet', style: const TextStyle(fontWeight: FontWeight.w700)),
         Text('${(r['durum'] ?? '')}', style: const TextStyle(fontSize: 12, color: kMuted)),
       ]),
-      if (_canEdit) IconButton(onPressed: () => _addDialog(r), icon: const Icon(Icons.edit, size: 18)),
+      if (edit) IconButton(onPressed: () => _addDialog(r), icon: const Icon(Icons.edit, size: 18)),
+      if (del) IconButton(onPressed: () => _delete(r), icon: const Icon(Icons.delete_outline, size: 18, color: Color(0xFFC92A2A))),
     ]));
+  }
+
+  Future<void> _delete(Map<String, dynamic> r) async {
+    if (!await confirm(context, 'Sevk kaydı silinsin mi?', '${r['musteri'] ?? ''} · ${r['gun'] ?? ''} ${r['saat'] ?? ''}', 'Sil')) return;
+    try {
+      await db.collection('shipments').doc('${r['id']}').delete();
+      toast('Silindi');
+    } catch (e) {
+      toast('Silinemedi: $e');
+    }
   }
 
   Future<void> _addDialog(Map<String, dynamic>? r) async {
